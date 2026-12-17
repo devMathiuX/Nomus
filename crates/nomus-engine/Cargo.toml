@@ -9,6 +9,17 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+nomus-core.workspace = true
+nomus-dsp.workspace = true
+rtrb.workspace = true
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
+criterion.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "process"
+harness = false

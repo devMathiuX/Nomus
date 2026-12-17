@@ -6,7 +6,9 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 - [x] Cargo workspace, toolchain pin, release profile
 - [x] CI on Linux, Windows, macOS (fmt, clippy, tests, cargo-deny, release build + size budget)
-- [ ] Benchmark comparison in CI (criterion, fail on > 10 % regression)
+- [x] Benchmark comparison in CI (criterion, fail on > 10 % regression)
+- [x] Real-time engine: render plan swap, sample-accurate steps, swing, no-alloc tests
+- [x] Audio output through cpal (default device)
 - [x] Brand assets: logo mark, wordmark, lockup, app icons (`cargo xtask brand`)
 - [x] Theme ("Nomus Night", "Nomus Paper"), embedded fonts, animated logo mark
 - [x] Core model with invertible commands and unlimited undo/redo
@@ -15,8 +17,8 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 ## v0.1 "First Beat"
 
-- [ ] Channel Rack / step sequencer (grid, velocity, swing, mute/solo, volume/pan) — UI and model done; needs audio
-- [ ] Built-in instruments: sampler, 2-osc subtractive synth, drum synth
+- [ ] Channel Rack / step sequencer (grid, velocity, swing, mute/solo, volume/pan) — plays through the engine; per-step velocity editing and swing control UI pending
+- [ ] Built-in instruments: sampler, 2-osc subtractive synth, drum synth — drum synth done; minimal synth voice placeholder
 - [ ] Patterns: create, clone, rename, colour — create/clone/rename/colour in model; UI create done
 - [ ] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [ ] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll

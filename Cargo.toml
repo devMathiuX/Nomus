@@ -27,11 +27,13 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 rtrb = "0.4"
+cpal = "0.18"
 egui = { version = "0.38", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "accesskit", "clipboard"] }
 proptest = "1"
 insta = { version = "1", features = ["ron"] }
 assert_no_alloc = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

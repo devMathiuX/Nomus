@@ -12,8 +12,9 @@ Nomus is a fast, focused, cross-platform beat-making and production environment 
 (step sequencer, patterns, piano roll, playlist, mixer) while being radically lighter:
 it aims to open in under a second, idle near 0 % CPU and ship as a single small binary.
 
-> **Status:** early development. The window, theme, channel rack and undoable project
-> model work; the audio engine is next. See [ROADMAP.md](ROADMAP.md).
+> **Status:** early development. The Channel Rack plays a beat through the built-in drum
+> synth with sample-accurate timing; most v0.1 features are still to come.
+> See [ROADMAP.md](ROADMAP.md).
 
 ![Nomus main window: Channel Rack with a kick, snare and hat pattern](docs/images/screenshot.png)
 

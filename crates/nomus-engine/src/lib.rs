@@ -1,8 +1,19 @@
 //! The Nomus real-time audio engine.
 //!
 //! The engine runs on the audio thread and must never allocate, lock, perform I/O or
-//! panic there. It consumes an immutable, compiled render plan derived from the
-//! `nomus-core` model; it never reads the UI model directly. See `docs/architecture.md`.
+//! panic there. It consumes an immutable, compiled [`RenderPlan`] derived from the
+//! `nomus-core` model; it never reads the UI model directly.
 //!
-//! This crate is being built up in small steps; see `ROADMAP.md`.
+//! * [`Engine`] lives on the audio thread and implements [`Engine::process`].
+//! * [`EngineHandle`] lives on the UI thread: it sends [`EngineCommand`]s, receives
+//!   [`EngineEvent`]s and frees retired plans.
+//! * [`render_offline`] runs the exact same code path faster than real time (export).
 #![deny(missing_docs)]
+
+mod denormal;
+mod engine;
+mod plan;
+
+pub use denormal::DenormalGuard;
+pub use engine::{Engine, EngineCommand, EngineEvent, EngineHandle, render_offline};
+pub use plan::{MAX_CHANNELS, PlanChannel, PlanVoice, RenderPlan};

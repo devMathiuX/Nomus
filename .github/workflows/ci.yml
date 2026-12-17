@@ -58,3 +58,41 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses bans sources advisories
+
+  bench:
+    name: benchmarks (vs main)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bench
+      - name: Baseline on main
+        run: |
+          rm -rf target/criterion
+          git worktree add ../base "origin/${{ github.base_ref }}"
+          if [ -f ../base/crates/nomus-engine/benches/process.rs ]; then
+            (cd ../base && cargo bench -p nomus-engine --bench process -- --save-baseline main --noplot)
+          else
+            echo "main has no benchmarks yet; skipping comparison"
+          fi
+      - name: Benchmarks on this PR
+        run: |
+          if [ -d target/criterion ]; then
+            cargo bench -p nomus-engine --bench process -- --baseline main --noplot
+          else
+            cargo bench -p nomus-engine --bench process -- --noplot
+          fi
+      - name: Fail on > 10 % regression
+        run: cargo xtask bench-compare

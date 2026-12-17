@@ -203,3 +203,31 @@ pub fn led(ui: &mut Ui, on: bool, on_color: Color32, palette: &Palette, size: f3
     );
     response
 }
+
+/// A compact stereo peak meter (two horizontal bars). Levels are linear amplitudes.
+pub fn peak_meter(ui: &mut Ui, palette: &Palette, levels: [f32; 2], size: egui::Vec2) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    let gap = 2.0;
+    let h = (rect.height() - gap) * 0.5;
+    for (i, level) in levels.into_iter().enumerate() {
+        let top = rect.top() + i as f32 * (h + gap);
+        let bar = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), h));
+        painter.rect_filled(bar, CornerRadius::same(1), palette.bg_raised);
+        // Map −48..0 dBFS onto the bar.
+        let db = 20.0 * level.max(1e-6).log10();
+        let t = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+        let color = if level >= 1.0 {
+            palette.state_clip
+        } else if db > -6.0 {
+            palette.state_warn
+        } else {
+            palette.accent_pulse
+        };
+        if t > 0.0 {
+            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * t, h));
+            painter.rect_filled(fill, CornerRadius::same(1), color);
+        }
+    }
+    response
+}

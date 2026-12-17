@@ -6,6 +6,7 @@ use egui::{
     Align2, CornerRadius, FontId, Key, KeyboardShortcut, Modifiers, RichText, Stroke, Ui, vec2,
 };
 use nomus_core::{Command, History, PatternId, Project};
+use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, RenderPlan};
 
 use crate::logo;
 use crate::theme::{self, Palette};
@@ -75,17 +76,22 @@ impl Tab {
     }
 }
 
-/// Where transport time comes from. The UI clock is a stand-in until the engine
-/// reports the playhead.
+/// Transport state as the UI sees it.
+///
+/// With an engine, the playhead comes from engine position events and is extrapolated
+/// between them. Without one (no audio device), a UI clock stands in.
 #[derive(Debug, Clone, Copy, Default)]
 struct Transport {
     playing: bool,
-    /// `egui` input time when playback started, in seconds.
+    /// `egui` input time of the reference point, in seconds.
     started_at: f64,
+    /// Engine position in steps at `started_at`.
+    steps_at: f64,
 }
 
 /// Everything the main window needs.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent UI toggles, not a state machine
 pub struct Shell {
     /// The open project.
     pub project: Project,
@@ -98,11 +104,21 @@ pub struct Shell {
     about_open: bool,
     reduce_motion: bool,
     transport: Transport,
+    engine: Option<EngineHandle>,
+    /// The project changed in a way the current render plan does not reflect.
+    plan_dirty: bool,
+    sent_revision: u64,
+    sent_pattern: Option<PatternId>,
+    meter: [f32; 2],
+    dsp_load: f32,
 }
 
 impl Shell {
     /// Builds the shell around `project` and installs theme and fonts into `ctx`.
-    pub fn new(ctx: &egui::Context, project: Project) -> Self {
+    ///
+    /// `engine` is the handle of a running audio engine, or `None` when no audio device
+    /// is available (the UI then runs on its own clock, silently).
+    pub fn new(ctx: &egui::Context, project: Project, engine: Option<EngineHandle>) -> Self {
         theme::install_fonts(ctx);
         let palette = Palette::NIGHT;
         theme::apply(ctx, &palette);
@@ -117,29 +133,98 @@ impl Shell {
             about_open: false,
             reduce_motion: false,
             transport: Transport::default(),
+            engine,
+            plan_dirty: true,
+            sent_revision: 0,
+            sent_pattern: None,
+            meter: [0.0; 2],
+            dsp_load: 0.0,
+        }
+    }
+
+    /// Reports the audio callback load (fraction of the real-time budget).
+    pub fn set_dsp_load(&mut self, load: f32) {
+        self.dsp_load = load;
+    }
+
+    fn send(&mut self, cmd: EngineCommand) {
+        if let Some(engine) = &mut self.engine {
+            // A full queue means the audio thread is not running; dropping is harmless.
+            let _ = engine.send(cmd);
+        }
+    }
+
+    /// Recompiles and sends the render plan when the project or pattern changed.
+    fn sync_engine(&mut self) {
+        let revision = self.history.revision();
+        if !self.plan_dirty
+            && revision == self.sent_revision
+            && self.sent_pattern == Some(self.pattern)
+        {
+            return;
+        }
+        let plan = RenderPlan::compile(&self.project, self.pattern);
+        self.send(EngineCommand::SetPlan(Box::new(plan)));
+        self.plan_dirty = false;
+        self.sent_revision = revision;
+        self.sent_pattern = Some(self.pattern);
+    }
+
+    fn poll_engine(&mut self, now: f64) {
+        let Some(engine) = &mut self.engine else {
+            return;
+        };
+        let mut latest = None;
+        let mut peak = [0.0f32; 2];
+        engine.drain_events(|e| match e {
+            EngineEvent::Position { playing, steps } => latest = Some((playing, steps)),
+            EngineEvent::Meter { left, right } => {
+                peak[0] = peak[0].max(left);
+                peak[1] = peak[1].max(right);
+            }
+        });
+        if let Some((true, steps)) = latest
+            && self.transport.playing
+        {
+            self.transport.started_at = now;
+            self.transport.steps_at = steps;
+        }
+        // Simple peak-hold with decay so meters fall smoothly between UI frames.
+        for (m, p) in self.meter.iter_mut().zip(peak) {
+            *m = p.max(*m * 0.8);
         }
     }
 
     fn edit(&mut self, cmd: Command) {
+        self.plan_dirty = true;
         // Commands built from the current UI state are valid by construction; a rejected
         // command leaves the project untouched, so it is safe to ignore here.
         let _ = self.history.apply(&mut self.project, cmd);
     }
 
-    /// Current playback position in beats, if playing.
+    /// Current playback position in beats (0 when stopped).
     fn beat_position(&self, now: f64) -> f64 {
         if self.transport.playing {
-            (now - self.transport.started_at) * f64::from(self.project.bpm) / 60.0
+            let elapsed = (now - self.transport.started_at).max(0.0);
+            self.transport.steps_at / 4.0 + elapsed * f64::from(self.project.bpm) / 60.0
         } else {
             0.0
         }
     }
 
     fn toggle_play(&mut self, now: f64) {
+        let playing = !self.transport.playing;
         self.transport = Transport {
-            playing: !self.transport.playing,
+            playing,
             started_at: now,
+            steps_at: 0.0,
         };
+        if playing {
+            self.sync_engine();
+            self.send(EngineCommand::Play);
+        } else {
+            self.send(EngineCommand::Stop);
+        }
     }
 
     fn handle_shortcuts(&mut self, ui: &mut Ui, now: f64) {
@@ -163,6 +248,7 @@ impl Shell {
         } else if undo {
             self.history.undo(&mut self.project);
         }
+        self.plan_dirty |= undo || redo;
         if browser {
             self.browser_open = !self.browser_open;
         }
@@ -174,6 +260,7 @@ impl Shell {
     /// Draws one frame. Requests repaints only while something moves.
     pub fn ui(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
+        self.poll_engine(now);
         self.handle_shortcuts(ui, now);
         let beat = self.beat_position(now);
 
@@ -222,12 +309,24 @@ impl Shell {
             self.about(ui, beat);
         }
 
-        if self.transport.playing && !self.reduce_motion {
-            // Wake up exactly at the next sixteenth-note boundary: no continuous redraw.
+        self.sync_engine();
+
+        if self.transport.playing {
+            // Wake up at the next sixteenth-note boundary, or for the next meter tick
+            // (≤ 30 Hz) when audio is running. Never redraw continuously.
             let steps = beat * 4.0;
             let to_next = (steps.floor() + 1.0 - steps) / 4.0 * 60.0 / f64::from(self.project.bpm);
+            let wait = if self.engine.is_some() {
+                to_next.min(1.0 / 30.0)
+            } else {
+                to_next
+            };
             ui.ctx()
-                .request_repaint_after(Duration::from_secs_f64(to_next.max(0.001)));
+                .request_repaint_after(Duration::from_secs_f64(wait.max(0.001)));
+        } else if self.meter.iter().any(|m| *m > 0.001) {
+            // Let meters fall back to zero after stopping (voices ring out).
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(1.0 / 30.0));
         }
     }
 
@@ -281,12 +380,23 @@ impl Shell {
             .on_hover_text("Bar : beat : step");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (dsp, tip) = if self.engine.is_some() {
+                    (
+                        format!("DSP {:>3.0}%", self.dsp_load * 100.0),
+                        "Audio engine load",
+                    )
+                } else {
+                    ("DSP  off".to_owned(), "No audio output device found")
+                };
                 ui.label(
-                    RichText::new("DSP  0%")
+                    RichText::new(dsp)
                         .font(FontId::monospace(12.0))
                         .color(p.text_muted),
                 )
-                .on_hover_text("Audio engine load");
+                .on_hover_text(tip);
+                ui.add_space(8.0);
+                widgets::peak_meter(ui, &p, self.meter, vec2(64.0, 12.0))
+                    .on_hover_text("Master peak level");
                 ui.add_space(12.0);
                 let name = self
                     .project
@@ -383,7 +493,8 @@ impl Shell {
         let mut cmds = Vec::new();
         let mut preview = Vec::new();
         let any_solo = self.project.channels.iter().any(|c| c.solo);
-        for ch in &self.project.channels {
+        let mut auditions = Vec::new();
+        for (index, ch) in self.project.channels.iter().enumerate() {
             ui.horizontal(|ui| {
                 let audible = !ch.mute && (!any_solo || ch.solo);
                 if widgets::led(ui, audible, p.accent_pulse, &p, 14.0)
@@ -441,6 +552,9 @@ impl Shell {
                         playhead == Some(i),
                     );
                     if r.clicked() {
+                        if !step.on {
+                            auditions.push((index, f32::from(step.velocity) / 127.0));
+                        }
                         cmds.push(Command::SetStep {
                             pattern: pattern.id,
                             channel: ch.id,
@@ -454,15 +568,31 @@ impl Shell {
                 }
             });
         }
+        self.apply_rack_edits(preview, cmds, auditions);
+        if self.project.channels.is_empty() {
+            ui.label(RichText::new("No channels yet.").color(p.text_muted));
+        }
+    }
+
+    fn apply_rack_edits(
+        &mut self,
+        preview: Vec<Command>,
+        cmds: Vec<Command>,
+        auditions: Vec<(usize, f32)>,
+    ) {
         // Live previews change the model directly; only the final value enters history.
+        self.plan_dirty |= !preview.is_empty();
         for c in preview {
             let _ = c.apply(&mut self.project);
         }
+        if !self.transport.playing {
+            for (channel, velocity) in auditions {
+                self.sync_engine();
+                self.send(EngineCommand::Audition { channel, velocity });
+            }
+        }
         for c in cmds {
             self.edit(c);
-        }
-        if self.project.channels.is_empty() {
-            ui.label(RichText::new("No channels yet.").color(p.text_muted));
         }
     }
 

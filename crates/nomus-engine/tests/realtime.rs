@@ -1,0 +1,130 @@
+//! Real-time guarantees: no allocations in the process loop; sample-accurate timing.
+
+use assert_no_alloc::{AllocDisabler, assert_no_alloc};
+use nomus_core::{Command, Project};
+use nomus_engine::{Engine, EngineCommand, RenderPlan, render_offline};
+
+#[global_allocator]
+static ALLOC: AllocDisabler = AllocDisabler;
+
+const SR: f32 = 48_000.0;
+
+fn kit_with(steps: &[(usize, u16)]) -> (Project, RenderPlan) {
+    let mut p = Project::with_default_kit();
+    let pat = p.patterns[0].id;
+    for &(ch, i) in steps {
+        let id = p.channels[ch].id;
+        let cmd = Command::toggle_step(&p, pat, id, i).unwrap();
+        cmd.apply(&mut p).unwrap();
+    }
+    let plan = RenderPlan::compile(&p, pat);
+    (p, plan)
+}
+
+#[test]
+fn process_loop_never_allocates() {
+    let (p, plan) = kit_with(&[(0, 0), (1, 4), (2, 2), (2, 6), (0, 8)]);
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    // A second plan is swapped in mid-playback; the old one must not be freed here.
+    let second = RenderPlan::compile(&p, p.patterns[0].id);
+    let mut second = Some(Box::new(second));
+    for block in 0..2_000 {
+        if block == 500 {
+            handle
+                .send(EngineCommand::SetPlan(second.take().unwrap()))
+                .unwrap();
+            handle
+                .send(EngineCommand::Audition {
+                    channel: 1,
+                    velocity: 1.0,
+                })
+                .unwrap();
+        }
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+        handle.drain_events(|_| {});
+    }
+    assert!(engine.is_playing());
+}
+
+/// Index of the first sample whose magnitude exceeds `threshold` at or after `from`.
+fn onset(buf: &[f32], from: usize, threshold: f32) -> usize {
+    from + buf[from..]
+        .iter()
+        .position(|s| s.abs() > threshold)
+        .expect("onset")
+}
+
+#[test]
+fn steps_fire_sample_accurately_across_blocks() {
+    // 120 BPM → a sixteenth is 0.125 s = 6000 frames; step 4 at frame 24000, which is
+    // in the middle of a 128-frame block (24000 / 128 = 187.5).
+    let (_, plan) = kit_with(&[(1, 4)]);
+    let (l, _) = render_offline(plan, SR, 30_000, 128);
+    assert!(
+        l[..24_000].iter().all(|s| *s == 0.0),
+        "silence before the step"
+    );
+    let at = onset(&l, 24_000, 1e-6);
+    assert!(at <= 24_001, "onset at {at}");
+}
+
+#[test]
+fn swing_delays_odd_steps() {
+    let mut p = Project::with_default_kit();
+    let pat = p.patterns[0].id;
+    let hat = p.channels[2].id;
+    Command::toggle_step(&p, pat, hat, 1)
+        .unwrap()
+        .apply(&mut p)
+        .unwrap();
+    Command::SetSwing(0.5).apply(&mut p).unwrap();
+    let plan = RenderPlan::compile(&p, pat);
+    let (l, _) = render_offline(plan, SR, 12_000, 64);
+    // Step 1 normally at 6000; 50 % swing delays it by a quarter step (1500 frames).
+    assert!(l[..7_500].iter().all(|s| *s == 0.0));
+    assert!(onset(&l, 7_500, 1e-6) <= 7_501);
+}
+
+#[test]
+fn mute_and_pan_shape_the_output() {
+    let mut p = Project::with_default_kit();
+    let pat = p.patterns[0].id;
+    let kick = p.channels[0].id;
+    Command::toggle_step(&p, pat, kick, 0)
+        .unwrap()
+        .apply(&mut p)
+        .unwrap();
+    Command::SetChannelPan {
+        channel: kick,
+        pan: -1.0,
+    }
+    .apply(&mut p)
+    .unwrap();
+    let (l, r) = render_offline(RenderPlan::compile(&p, pat), SR, 4_800, 128);
+    assert!(l.iter().any(|s| s.abs() > 0.05));
+    assert!(
+        r.iter().all(|s| s.abs() < 1e-6),
+        "hard-left pan leaves right silent"
+    );
+
+    Command::SetChannelMute {
+        channel: kick,
+        mute: true,
+    }
+    .apply(&mut p)
+    .unwrap();
+    let (l, _) = render_offline(RenderPlan::compile(&p, pat), SR, 4_800, 128);
+    assert!(l.iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn offline_render_is_deterministic_regardless_of_block_size() {
+    let (_, plan) = kit_with(&[(0, 0), (1, 4), (2, 2)]);
+    let (a, _) = render_offline(plan.clone(), SR, 40_000, 128);
+    let (b, _) = render_offline(plan, SR, 40_000, 517);
+    assert_eq!(a, b);
+}

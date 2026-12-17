@@ -1,7 +1,8 @@
 //! Nomus build tasks.
 //!
 //! ```text
-//! cargo xtask brand     # regenerate SVG logos and raster app icons in assets/brand/
+//! cargo xtask brand          # regenerate SVG logos and raster app icons in assets/brand/
+//! cargo xtask bench-compare  # fail if any criterion benchmark regressed by more than 10 %
 //! ```
 
 use std::fmt::Write as _;
@@ -22,7 +23,8 @@ fn main() -> Result<()> {
     let task = std::env::args().nth(1).unwrap_or_default();
     match task.as_str() {
         "brand" => brand(),
-        _ => bail!("usage: cargo xtask <brand>"),
+        "bench-compare" => bench_compare(0.10),
+        _ => bail!("usage: cargo xtask <brand|bench-compare>"),
     }
 }
 
@@ -296,5 +298,53 @@ fn rasterize_icons(dir: &Path, icon_svg: &str) -> Result<()> {
         family.add_icon(&img)?;
     }
     family.write(fs::File::create(icons.join("nomus.icns"))?)?;
+    Ok(())
+}
+
+/// Reads criterion's `change/estimates.json` files (written when a run is compared with
+/// `--baseline`) and fails if any mean time grew by more than `limit` (0.10 = 10 %).
+fn bench_compare(limit: f64) -> Result<()> {
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root().join("target"), PathBuf::from);
+    let dir = target.join("criterion");
+    let mut regressions = Vec::new();
+    let mut seen = 0;
+    let mut stack = vec![dir.clone()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.ends_with("change/estimates.json") {
+                let json: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+                let change = json["mean"]["point_estimate"]
+                    .as_f64()
+                    .context("mean estimate")?;
+                let name = path
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(|p| p.strip_prefix(&dir).ok())
+                    .map_or_else(|| path.display().to_string(), |p| p.display().to_string());
+                println!("{name}: {:+.1} %", change * 100.0);
+                seen += 1;
+                if change > limit {
+                    regressions.push(name);
+                }
+            }
+        }
+    }
+    if seen == 0 {
+        println!("no baseline comparison found (first run?); nothing to compare");
+    }
+    if !regressions.is_empty() {
+        bail!(
+            "benchmarks regressed by more than {:.0} %: {}",
+            limit * 100.0,
+            regressions.join(", ")
+        );
+    }
     Ok(())
 }
