@@ -27,7 +27,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [ ] Transport: play/stop/record-arm, BPM, time signature, metronome — all but record-arm done (record-arm lands with audio recording)
 - [x] Browser: sample files with preview
 - [x] Project: new/open/save/save-as, autosave, crash recovery
-- [ ] Export: WAV 16/24/32-bit float stereo mixdown
+- [ ] Export: WAV 16/24/32-bit float stereo mixdown — pattern export done; song export lands with the Playlist
 - [ ] MIDI keyboard input to the selected channel
 
 ## v0.2 "Open Door"

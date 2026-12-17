@@ -31,13 +31,15 @@ pub enum FileRequest {
     Save,
     /// Ask for a path and save there.
     SaveAs,
+    /// Ask for a path and render the current pattern to a WAV file.
+    Export(super::export::ExportSettings),
 }
 
 #[derive(Debug, Default)]
 pub(super) struct FileState {
     path: Option<PathBuf>,
     saved_revision: u64,
-    request: Option<FileRequest>,
+    pub(super) request: Option<FileRequest>,
     recovery: Option<Project>,
     notice: Option<(String, bool, f64)>,
     title: String,
@@ -105,6 +107,7 @@ impl Shell {
         if req.is_some() {
             self.files.request = req;
         }
+        self.handle_export_shortcut(ui);
     }
 
     pub(super) fn update_title(&mut self, ui: &Ui) {
@@ -142,6 +145,8 @@ impl Shell {
             item(ui, "Open…", &OPEN, FileRequest::Open);
             item(ui, "Save", &SAVE, FileRequest::Save);
             item(ui, "Save as…", &SAVE_AS, FileRequest::SaveAs);
+            ui.separator();
+            self.export_menu_item(ui);
         });
     }
 

@@ -30,7 +30,11 @@ mod file;
 #[path = "shell_browser.rs"]
 mod browser;
 
+#[path = "shell_export.rs"]
+mod export;
+
 pub use browser::SampleBackend;
+pub use export::{ExportFormat, ExportSettings};
 
 /// Routes a knob gesture: previews go straight to the model, commits go through history.
 fn knob_edit(
@@ -202,6 +206,7 @@ pub struct Shell {
     /// Channel whose instrument editor window is open.
     editing: Option<nomus_core::ChannelId>,
     browser: browser::BrowserState,
+    export: export::ExportState,
 }
 
 impl Shell {
@@ -235,6 +240,7 @@ impl Shell {
             files: file::FileState::default(),
             editing: None,
             browser: browser::BrowserState::default(),
+            export: export::ExportState::default(),
         }
     }
 
@@ -411,6 +417,7 @@ impl Shell {
         }
         self.banners(ui, now);
         self.instrument_window(ui);
+        self.export_window(ui);
 
         self.sync_engine();
 
