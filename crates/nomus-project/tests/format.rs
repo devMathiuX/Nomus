@@ -88,3 +88,31 @@ fn save_and_load_files_atomically() {
     ));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn migrates_v1_synth_channels() {
+    let v1 = r#"(
+  format_version: 1,
+  project: (
+    name: "Old",
+    bpm: 128.0,
+    time_signature: (numerator: 4, denominator: 4),
+    swing: 0.0,
+    channels: [
+      (id: (1), name: "Lead", instrument: Synth, volume: 0.8, pan: 0.0, mute: false, solo: false),
+      (id: (2), name: "Kick", instrument: Drum(Kick), volume: 0.8, pan: 0.0, mute: false, solo: false),
+    ],
+    patterns: [(id: (0), name: "P", color: (0, 0, 0), length: 16, rows: [])],
+    next_id: 3,
+  ),
+)"#;
+    let p = from_str(v1).unwrap();
+    let synth = nomus_core::Instrument::Synth(nomus_core::SynthParams::default());
+    assert_eq!(p.channels[0].instrument, synth);
+    assert_eq!(p.bpm, 128.0);
+    assert!(
+        to_string(&p)
+            .unwrap()
+            .contains(&format!("format_version: {FORMAT_VERSION}"))
+    );
+}

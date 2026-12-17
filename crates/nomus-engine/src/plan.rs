@@ -1,18 +1,18 @@
 //! The immutable render plan compiled from the project model.
 
-use nomus_core::{Instrument, PatternId, Project};
-use nomus_dsp::DrumKind;
+use nomus_core::{Instrument, PatternId, Project, SynthParams, Waveform};
+use nomus_dsp::{DrumKind, OscSettings, SynthSettings, Wave};
 
 /// Maximum number of channels the engine renders (voices are preallocated for this many).
 pub const MAX_CHANNELS: usize = 128;
 
 /// What sound source a plan channel uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlanVoice {
     /// Built-in drum synth.
     Drum(DrumKind),
-    /// Built-in subtractive synth (plays C4 from the step sequencer).
-    Synth,
+    /// Built-in subtractive synth (the step sequencer plays C5, MIDI 72).
+    Synth(SynthSettings),
     /// Not yet supported by the engine (e.g. sampler before it lands): silent.
     Silent,
 }
@@ -57,6 +57,32 @@ impl Default for RenderPlan {
     }
 }
 
+/// Converts model synth parameters into DSP settings.
+pub fn synth_settings(p: &SynthParams) -> SynthSettings {
+    let wave = |w: Waveform| match w {
+        Waveform::Saw => Wave::Saw,
+        Waveform::Square => Wave::Square,
+        Waveform::Triangle => Wave::Triangle,
+        Waveform::Sine => Wave::Sine,
+    };
+    let osc = |o: &nomus_core::Oscillator| OscSettings {
+        wave: wave(o.wave),
+        octave: o.octave,
+        detune: o.detune,
+        level: o.level,
+    };
+    SynthSettings {
+        osc1: osc(&p.osc1),
+        osc2: osc(&p.osc2),
+        cutoff: p.cutoff,
+        resonance: p.resonance,
+        attack: p.attack,
+        decay: p.decay,
+        sustain: p.sustain,
+        release: p.release,
+    }
+}
+
 impl RenderPlan {
     /// Compiles `pattern` of `project` into a plan. Unknown patterns give an empty plan.
     pub fn compile(project: &Project, pattern: PatternId) -> Self {
@@ -80,7 +106,7 @@ impl RenderPlan {
                         PlanVoice::Drum(DrumKind::Snare)
                     }
                     Instrument::Drum(nomus_core::DrumVoice::Hat) => PlanVoice::Drum(DrumKind::Hat),
-                    Instrument::Synth => PlanVoice::Synth,
+                    Instrument::Synth(p) => PlanVoice::Synth(synth_settings(p)),
                     Instrument::Sampler { .. } => PlanVoice::Silent,
                 };
                 let gain = if project.is_audible(ch) {

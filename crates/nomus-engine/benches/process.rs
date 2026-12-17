@@ -10,7 +10,7 @@ fn busy_project(channels: usize) -> Project {
     let kinds = [DrumVoice::Kick, DrumVoice::Snare, DrumVoice::Hat];
     for i in 0..channels {
         let instrument = if i % 4 == 3 {
-            Instrument::Synth
+            Instrument::Synth(nomus_core::SynthParams::default())
         } else {
             Instrument::Drum(kinds[i % 3])
         };

@@ -21,6 +21,9 @@ const REDO: KeyboardShortcut =
 const REDO_ALT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const TOGGLE_BROWSER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
 
+#[path = "shell_instrument.rs"]
+mod instrument;
+
 #[path = "shell_file.rs"]
 mod file;
 
@@ -191,6 +194,8 @@ pub struct Shell {
     meter: [f32; 2],
     dsp_load: f32,
     files: file::FileState,
+    /// Channel whose instrument editor window is open.
+    editing: Option<nomus_core::ChannelId>,
 }
 
 impl Shell {
@@ -222,6 +227,7 @@ impl Shell {
             meter: [0.0; 2],
             dsp_load: 0.0,
             files: file::FileState::default(),
+            editing: None,
         }
     }
 
@@ -394,6 +400,7 @@ impl Shell {
             self.about(ui, beat);
         }
         self.banners(ui, now);
+        self.instrument_window(ui);
 
         self.sync_engine();
 
@@ -656,6 +663,7 @@ impl Shell {
         let mut preview = Vec::new();
         let any_solo = self.project.channels.iter().any(|c| c.solo);
         let mut auditions = Vec::new();
+        let mut open_editor = None;
         for (index, ch) in self.project.channels.iter().enumerate() {
             ui.horizontal(|ui| {
                 let audible = !ch.mute && (!any_solo || ch.solo);
@@ -699,7 +707,21 @@ impl Shell {
                 let name = egui::Button::new(RichText::new(&ch.name).color(p.text_primary))
                     .min_size(vec2(96.0, 24.0))
                     .fill(p.bg_raised);
-                ui.add(name).on_hover_text("Channel");
+                let r = ui
+                    .add(name)
+                    .on_hover_text("Instrument settings (click) · more (right-click)");
+                if r.clicked() {
+                    open_editor = Some(ch.id);
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Delete channel").clicked() {
+                        cmds.push(Command::RemoveChannel {
+                            channel: ch.id,
+                            next_id: None,
+                        });
+                        ui.close();
+                    }
+                });
                 ui.add_space(6.0);
                 let mut edits = RackEdits {
                     cmds: &mut cmds,
@@ -709,10 +731,12 @@ impl Shell {
                 step_row(ui, &p, &pattern, ch.id, index, playhead, &mut edits);
             });
         }
-        self.apply_rack_edits(preview, cmds, auditions);
-        if self.project.channels.is_empty() {
-            ui.label(RichText::new("No channels yet.").color(p.text_muted));
+        if open_editor.is_some() {
+            self.editing = open_editor;
         }
+        self.apply_rack_edits(preview, cmds, auditions);
+        ui.add_space(6.0);
+        self.add_channel_menu(ui);
     }
 
     fn apply_rack_edits(

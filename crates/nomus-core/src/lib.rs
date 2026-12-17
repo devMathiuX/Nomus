@@ -16,5 +16,5 @@ pub use command::{Command, CoreError};
 pub use history::History;
 pub use model::{
     Channel, ChannelId, Color, DEFAULT_STEPS, DrumVoice, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM,
-    Pattern, PatternId, Project, Step, StepRow, TimeSignature,
+    Oscillator, Pattern, PatternId, Project, Step, StepRow, SynthParams, TimeSignature, Waveform,
 };

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{
-    Channel, ChannelId, Color, MAX_BPM, MAX_STEPS, MIN_BPM, Pattern, PatternId, Project, Step,
-    StepRow, TimeSignature,
+    Channel, ChannelId, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, Pattern, PatternId,
+    Project, Step, StepRow, TimeSignature,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -117,6 +117,13 @@ pub enum Command {
         channel: ChannelId,
         /// When set, also restores the id counter (used by undo of [`Command::AddChannel`]).
         next_id: Option<u32>,
+    },
+    /// Replace a channel's instrument (e.g. change synth settings or the sample).
+    SetInstrument {
+        /// Target channel.
+        channel: ChannelId,
+        /// New instrument.
+        instrument: Instrument,
     },
     /// Rename a channel.
     RenameChannel {
@@ -431,6 +438,20 @@ impl Command {
                     index,
                     channel: removed,
                     rows,
+                }
+            }
+            Self::SetInstrument {
+                channel,
+                instrument,
+            } => {
+                let instrument = match instrument {
+                    Instrument::Synth(p) => Instrument::Synth(p.sanitized()),
+                    other => other,
+                };
+                let ch = channel_mut(project, channel)?;
+                Self::SetInstrument {
+                    channel,
+                    instrument: std::mem::replace(&mut ch.instrument, instrument),
                 }
             }
             Self::RenameChannel { channel, name } => {

@@ -2,7 +2,7 @@
 
 use nomus_core::{
     Channel, ChannelId, Color, Command, CoreError, DrumVoice, History, Instrument, PatternId,
-    Project, Step, TimeSignature,
+    Project, Step, SynthParams, TimeSignature,
 };
 use proptest::prelude::*;
 
@@ -26,6 +26,7 @@ enum Op {
     Pan(usize, f32),
     Mute(usize, bool),
     Solo(usize, bool),
+    Synth(usize, f32, f32),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -49,6 +50,7 @@ fn op() -> impl Strategy<Value = Op> {
         (0usize..8, -2.0f32..2.0).prop_map(|(a, b)| Op::Pan(a, b)),
         (0usize..8, any::<bool>()).prop_map(|(a, b)| Op::Mute(a, b)),
         (0usize..8, any::<bool>()).prop_map(|(a, b)| Op::Solo(a, b)),
+        (0usize..8, -100.0f32..30_000.0, -1.0f32..2.0).prop_map(|(a, c, r)| Op::Synth(a, c, r)),
     ]
 }
 
@@ -104,7 +106,11 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
         },
         Op::AddChannel(i) => Command::AddChannel {
             index: i,
-            channel: Channel::new(ChannelId(p.next_id), "Synth", Instrument::Synth),
+            channel: Channel::new(
+                ChannelId(p.next_id),
+                "Synth",
+                Instrument::Synth(SynthParams::default()),
+            ),
             rows: Vec::new(),
         },
         Op::RemoveChannel(a) => Command::RemoveChannel {
@@ -122,6 +128,14 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
         Op::Mute(a, m) => Command::SetChannelMute {
             channel: cid(p, a),
             mute: m,
+        },
+        Op::Synth(a, cutoff, resonance) => Command::SetInstrument {
+            channel: cid(p, a),
+            instrument: Instrument::Synth(SynthParams {
+                cutoff,
+                resonance,
+                ..SynthParams::default()
+            }),
         },
         Op::Solo(a, s) => Command::SetChannelSolo {
             channel: cid(p, a),
