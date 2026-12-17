@@ -35,6 +35,7 @@ fn process_loop_never_allocates() {
         index: 3,
         channel: synth,
         rows: vec![],
+        notes: Vec::new(),
     }
     .apply(&mut p)
     .unwrap();
@@ -61,6 +62,7 @@ fn process_loop_never_allocates() {
             handle
                 .send(EngineCommand::Audition {
                     channel: 1,
+                    key: nomus_engine::STEP_KEY,
                     velocity: 1.0,
                 })
                 .unwrap();
@@ -197,6 +199,7 @@ fn synth_steps_sound_and_release_within_the_step() {
         index: 0,
         channel: ch,
         rows: vec![],
+        notes: Vec::new(),
     }
     .apply(&mut p)
     .unwrap();
@@ -229,6 +232,7 @@ fn sampler_project(sample: &std::sync::Arc<nomus_dsp::SampleData>) -> RenderPlan
         index: 3,
         channel: ch,
         rows: vec![],
+        notes: Vec::new(),
     }
     .apply(&mut p)
     .unwrap();
@@ -305,4 +309,108 @@ fn preview_plays_without_transport() {
     engine.process(&mut l, &mut r);
     assert!(!engine.is_playing());
     assert!(l[0] > 0.0 && r[0] < 0.0);
+}
+
+/// A project with one fast-release synth channel holding `notes` (start, length, key).
+fn synth_notes(notes: &[(u32, u32, u8)]) -> RenderPlan {
+    let mut p = Project::new();
+    let ch = nomus_core::Channel::new(
+        nomus_core::ChannelId(p.next_id),
+        "Synth",
+        nomus_core::Instrument::Synth(nomus_core::SynthParams {
+            attack: 0.0,
+            release: 0.005,
+            ..Default::default()
+        }),
+    );
+    let pat = p.patterns[0].id;
+    Command::AddChannel {
+        index: 0,
+        channel: ch,
+        rows: vec![],
+        notes: vec![(
+            pat,
+            notes
+                .iter()
+                .map(|&(start, length, key)| nomus_core::Note {
+                    start,
+                    length,
+                    key,
+                    velocity: 127,
+                })
+                .collect(),
+        )],
+    }
+    .apply(&mut p)
+    .unwrap();
+    RenderPlan::compile(&p, pat)
+}
+
+#[test]
+fn piano_roll_notes_start_on_their_tick_and_end_after_their_length() {
+    // Tick 12 = half a step = 3000 samples at 120 BPM / 48 kHz; length 48 ticks = 2 steps.
+    let plan = synth_notes(&[(12, 48, 69)]);
+    let (l, _) = render_offline(plan, SR, 6_000 * 16, 128);
+    // The synth needs a few samples to rise above the threshold; compare against the
+    // same note placed on tick 0.
+    let reference = onset(
+        &render_offline(synth_notes(&[(0, 48, 69)]), SR, 2_000, 128).0,
+        0,
+        0.01,
+    );
+    let at = onset(&l, 0, 0.01);
+    // ±1 sample: the position accumulates in floating point, as for steps.
+    assert!((at - reference).abs_diff(3_000) <= 1, "onset {at}");
+    // Sounding mid-note, silent well after note end (3000 + 12000) plus release.
+    assert!(l[9_000..9_500].iter().any(|s| s.abs() > 0.05));
+    assert!(l[16_500..30_000].iter().all(|s| s.abs() < 1e-3));
+}
+
+#[test]
+fn notes_loop_with_the_pattern() {
+    let plan = synth_notes(&[(0, 12, 60)]);
+    // Pattern is 16 steps = 96 000 samples; the second pass starts there.
+    let (l, _) = render_offline(plan, SR, 96_000 + 6_000, 128);
+    assert!(l[20_000..95_900].iter().all(|s| s.abs() < 1e-3));
+    let first = onset(&l, 0, 0.01);
+    let second = onset(&l, 95_000, 0.01);
+    assert!(
+        (second - first).abs_diff(96_000) <= 1,
+        "second pass onset {second}"
+    );
+}
+
+#[test]
+fn chords_and_plan_swaps_never_allocate() {
+    let plan = synth_notes(&[(0, 24, 60), (0, 24, 64), (0, 24, 67), (100, 10, 72)]);
+    let second = Box::new(synth_notes(&[(0, 96, 48), (200, 24, 50)]));
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    let mut second = Some(second);
+    for block in 0..2_000 {
+        if block == 300 {
+            handle
+                .send(EngineCommand::SetPlan(second.take().unwrap()))
+                .unwrap();
+        }
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+        handle.drain_events(|_| {});
+    }
+}
+
+#[test]
+fn chord_notes_all_sound() {
+    let one = render_offline(synth_notes(&[(0, 24, 60)]), SR, 4_000, 128).0;
+    let three = render_offline(
+        synth_notes(&[(0, 24, 60), (0, 24, 64), (0, 24, 67)]),
+        SR,
+        4_000,
+        128,
+    )
+    .0;
+    let rms = |b: &[f32]| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt();
+    assert!(rms(&three) > rms(&one) * 1.3);
 }

@@ -22,6 +22,20 @@ fn demo() -> Project {
         h.apply(&mut p, c)
     }
     .unwrap();
+    h.apply(
+        &mut p,
+        Command::SetNotes {
+            pattern: pat,
+            channel: kick,
+            notes: vec![nomus_core::Note {
+                start: 0,
+                length: 24,
+                key: 60,
+                velocity: 100,
+            }],
+        },
+    )
+    .unwrap();
     p
 }
 
@@ -115,4 +129,30 @@ fn migrates_v1_synth_channels() {
             .unwrap()
             .contains(&format!("format_version: {FORMAT_VERSION}"))
     );
+}
+
+#[test]
+fn v2_files_without_notes_still_load() {
+    let v3 = to_string(&demo()).unwrap();
+    // Strip the notes the way a v2 writer would have produced the file.
+    let start = v3.find("notes: [").unwrap();
+    let mut depth = 0;
+    let mut end = start;
+    for (i, ch) in v3[start..].char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let v2 = format!("{}{}", &v3[..start], v3[end..].trim_start_matches(','))
+        .replace("format_version: 3", "format_version: 2");
+    let p = from_str(&v2).unwrap();
+    assert!(p.patterns[0].notes.is_empty());
 }

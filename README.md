@@ -59,6 +59,8 @@ Regenerate brand assets (SVG logos, app icons) with `cargo xtask brand`.
 | Export WAV | `Ctrl/Cmd+R` |
 | Toggle browser | `Ctrl/Cmd+B` |
 | Preview / add sample | click / double-click a file in the browser |
+| Piano Roll: draw / delete | click / right-click (or select and `Delete`) |
+| Piano Roll: select all / quantize | `Ctrl/Cmd+A` / `Q` |
 | Playlist / Channel Rack / Piano Roll / Mixer | `F5` / `F6` / `F7` / `F9` |
 
 ## Contributing

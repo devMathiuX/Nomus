@@ -5,6 +5,8 @@ use std::sync::Arc;
 use nomus_dsp::{Click, DrumVoice, SampleData, SamplerVoice, Synth};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use nomus_core::TICKS_PER_STEP;
+
 use crate::plan::{MAX_CHANNELS, PlanVoice, RenderPlan};
 
 /// Messages from the UI thread to the audio thread.
@@ -22,6 +24,9 @@ pub enum EngineCommand {
     Audition {
         /// Channel index in the plan.
         channel: usize,
+        /// MIDI key (ignored by drums and the one-shot sampler); the step sequencer uses
+        /// [`STEP_KEY`].
+        key: u8,
         /// Velocity `0.0..=1.0`.
         velocity: f32,
     },
@@ -70,8 +75,8 @@ enum Voice {
     Silent,
 }
 
-/// Note the step sequencer plays on synth channels (C5).
-const STEP_NOTE: u8 = 72;
+/// Key the step sequencer plays on synth channels (C5).
+pub const STEP_KEY: u8 = 72;
 
 impl Voice {
     #[inline]
@@ -90,11 +95,12 @@ impl Voice {
         }
     }
 
+    /// Plays `key` (ignored by drums and the one-shot sampler) for `gate` samples.
     #[inline]
-    fn trigger(&mut self, velocity: f32, gate: u32) {
+    fn trigger(&mut self, key: u8, velocity: f32, gate: u32) {
         match self {
             Self::Drum(d) => d.trigger(velocity),
-            Self::Synth(s) => s.note_on(STEP_NOTE, velocity, Some(gate)),
+            Self::Synth(s) => s.note_on(key, velocity, Some(gate)),
             Self::Sampler(s) => s.trigger(velocity),
             Self::Silent => {}
         }
@@ -147,6 +153,10 @@ pub struct Engine {
     next_step: u64,
     /// Position (in steps) at which `next_step` fires, swing included.
     next_trigger: f64,
+    /// Absolute index of the next piano-roll tick to process.
+    next_tick: u64,
+    /// Per channel: index of the next note to consider in the plan's note list.
+    note_cursor: Vec<usize>,
     /// Offline renders stop the transport when this step is reached (voices ring out).
     stop_at_step: Option<u64>,
     commands: Consumer<EngineCommand>,
@@ -215,6 +225,8 @@ impl Engine {
             position: 0.0,
             next_step: 0,
             next_trigger: 0.0,
+            next_tick: 0,
+            note_cursor: vec![0; MAX_CHANNELS],
             stop_at_step: None,
             commands: cmd_rx,
             events: ev_tx,
@@ -246,6 +258,8 @@ impl Engine {
                     self.position = 0.0;
                     self.next_step = 0;
                     self.next_trigger = 0.0;
+                    self.next_tick = 0;
+                    self.note_cursor.fill(0);
                 }
                 EngineCommand::Stop => self.playing = false,
                 EngineCommand::SetMetronome(on) => self.metronome = on,
@@ -258,10 +272,15 @@ impl Engine {
                     for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
                         voice.match_kind(&ch.voice, self.sample_rate);
                     }
+                    self.seek_notes();
                 }
-                EngineCommand::Audition { channel, velocity } => {
+                EngineCommand::Audition {
+                    channel,
+                    key,
+                    velocity,
+                } => {
                     if let Some(v) = self.voices.get_mut(channel) {
-                        v.trigger(velocity, self.samples_per_step);
+                        v.trigger(key, velocity, self.samples_per_step);
                     }
                 }
                 EngineCommand::Preview(sample) => {
@@ -292,7 +311,47 @@ impl Engine {
             if let Some(&vel) = ch.steps.get(idx)
                 && vel > 0.0
             {
-                voice.trigger(vel, gate);
+                voice.trigger(STEP_KEY, vel, gate);
+            }
+        }
+    }
+
+    /// Pattern length in ticks.
+    fn length_ticks(&self) -> u64 {
+        u64::from(self.plan.length.max(1)) * u64::from(TICKS_PER_STEP)
+    }
+
+    /// Points every note cursor at the first note not yet played in the current loop
+    /// pass (after a plan swap). Allocation-free.
+    fn seek_notes(&mut self) {
+        let local = (self.next_tick % self.length_ticks()) as u32;
+        for (cursor, ch) in self.note_cursor.iter_mut().zip(&self.plan.channels) {
+            *cursor = ch.notes.partition_point(|n| n.start < local);
+        }
+    }
+
+    /// Triggers the piano-roll notes that start on absolute tick `tick`.
+    fn process_tick(&mut self, tick: u64) {
+        let local = (tick % self.length_ticks()) as u32;
+        if local == 0 {
+            self.note_cursor.fill(0);
+        }
+        let samples_per_tick = self.samples_per_step as f32 / TICKS_PER_STEP as f32;
+        for ((voice, ch), cursor) in self
+            .voices
+            .iter_mut()
+            .zip(&self.plan.channels)
+            .zip(self.note_cursor.iter_mut())
+        {
+            while let Some(n) = ch.notes.get(*cursor) {
+                if n.start > local {
+                    break;
+                }
+                if n.start == local {
+                    let gate = (n.length as f32 * samples_per_tick) as u32;
+                    voice.trigger(n.key, n.velocity, gate.max(1));
+                }
+                *cursor += 1;
             }
         }
     }
@@ -317,6 +376,11 @@ impl Engine {
                     self.next_step += 1;
                     self.next_trigger =
                         self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
+                }
+                let ticks = self.position * f64::from(TICKS_PER_STEP);
+                while self.playing && ticks >= self.next_tick as f64 {
+                    self.process_tick(self.next_tick);
+                    self.next_tick += 1;
                 }
                 self.position += steps_per_sample;
             }

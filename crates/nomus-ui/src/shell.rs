@@ -33,6 +33,9 @@ mod browser;
 #[path = "shell_export.rs"]
 mod export;
 
+#[path = "shell_piano_roll.rs"]
+mod piano_roll;
+
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
 
@@ -207,6 +210,7 @@ pub struct Shell {
     editing: Option<nomus_core::ChannelId>,
     browser: browser::BrowserState,
     export: export::ExportState,
+    piano: piano_roll::PianoState,
 }
 
 impl Shell {
@@ -241,6 +245,7 @@ impl Shell {
             editing: None,
             browser: browser::BrowserState::default(),
             export: export::ExportState::default(),
+            piano: piano_roll::PianoState::default(),
         }
     }
 
@@ -407,6 +412,7 @@ impl Shell {
                         ui.set_min_size(ui.available_size());
                         match self.tab {
                             Tab::ChannelRack => self.channel_rack(ui, beat),
+                            Tab::PianoRoll => self.piano_roll(ui, beat),
                             other => self.placeholder(ui, other),
                         }
                     });
@@ -681,6 +687,7 @@ impl Shell {
         let any_solo = self.project.channels.iter().any(|c| c.solo);
         let mut auditions = Vec::new();
         let mut open_editor = None;
+        let mut open_piano = None;
         for (index, ch) in self.project.channels.iter().enumerate() {
             ui.horizontal(|ui| {
                 let audible = !ch.mute && (!any_solo || ch.solo);
@@ -731,6 +738,10 @@ impl Shell {
                     open_editor = Some(ch.id);
                 }
                 r.context_menu(|ui| {
+                    if ui.button("Open in Piano Roll").clicked() {
+                        open_piano = Some(ch.id);
+                        ui.close();
+                    }
                     if ui.button("Delete channel").clicked() {
                         cmds.push(Command::RemoveChannel {
                             channel: ch.id,
@@ -747,6 +758,9 @@ impl Shell {
                 };
                 step_row(ui, &p, &pattern, ch.id, index, playhead, &mut edits);
             });
+        }
+        if let Some(id) = open_piano {
+            self.open_piano_roll(id);
         }
         if open_editor.is_some() {
             self.editing = open_editor;
@@ -770,7 +784,11 @@ impl Shell {
         if !self.transport.playing {
             for (channel, velocity) in auditions {
                 self.sync_engine();
-                self.send(EngineCommand::Audition { channel, velocity });
+                self.send(EngineCommand::Audition {
+                    channel,
+                    key: nomus_engine::STEP_KEY,
+                    velocity,
+                });
             }
         }
         for c in cmds {
