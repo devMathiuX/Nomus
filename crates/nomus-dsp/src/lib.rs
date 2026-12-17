@@ -3,10 +3,12 @@
 //! Every processor here is allocation-free after construction, never locks and never
 //! panics, so it can run on the audio thread.
 
+mod click;
 mod drum;
 mod rng;
 mod synth;
 
+pub use click::Click;
 pub use drum::{DrumKind, DrumVoice};
 pub use rng::Noise;
 pub use synth::SynthVoice;

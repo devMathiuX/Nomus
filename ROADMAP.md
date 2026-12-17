@@ -17,16 +17,16 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 ## v0.1 "First Beat"
 
-- [ ] Channel Rack / step sequencer (grid, velocity, swing, mute/solo, volume/pan) — plays through the engine; per-step velocity editing and swing control UI pending
+- [x] Channel Rack / step sequencer (grid, per-step velocity, swing, mute/solo, volume/pan); extendable step count UI pending
 - [ ] Built-in instruments: sampler, 2-osc subtractive synth, drum synth — drum synth done; minimal synth voice placeholder
 - [ ] Patterns: create, clone, rename, colour — create/clone/rename/colour in model; UI create done
 - [ ] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [ ] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll
 - [ ] Mixer: inserts with volume, pan, mute/solo, peak meters, 4 FX slots, master
 - [ ] Built-in effects: 3-band EQ, compressor, delay, reverb, master limiter
-- [ ] Transport: play/stop/record-arm, BPM, time signature, metronome
+- [ ] Transport: play/stop/record-arm, BPM, time signature, metronome — all but record-arm done (record-arm lands with audio recording)
 - [ ] Browser: sample files with preview
-- [ ] Project: new/open/save/save-as, autosave, crash recovery
+- [x] Project: new/open/save/save-as, autosave, crash recovery
 - [ ] Export: WAV 16/24/32-bit float stereo mixdown
 - [ ] MIDI keyboard input to the selected channel
 

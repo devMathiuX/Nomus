@@ -2,15 +2,132 @@
 //!
 //! The binary wires the core model, UI and (soon) audio engine together.
 
+mod session;
+
+use std::path::PathBuf;
+
 use anyhow::Result;
 use nomus_core::{Command, Project};
 use nomus_io::AudioOutput;
-use nomus_ui::Shell;
+use nomus_ui::{FileRequest, Shell};
+use session::{AUTOSAVE_SECONDS, Session};
 
 struct NomusApp {
     shell: Shell,
     /// Keeps the audio stream alive; `None` when no output device is available.
     audio: Option<AudioOutput>,
+    session: Session,
+    autosaved_revision: u64,
+    last_autosave: f64,
+}
+
+impl NomusApp {
+    fn project_dialog() -> rfd::FileDialog {
+        rfd::FileDialog::new().add_filter("Nomus project", &[nomus_project::EXTENSION])
+    }
+
+    /// Asks whether to save unsaved changes. Returns `false` if the user cancelled.
+    fn confirm_discard(&mut self) -> bool {
+        if !self.shell.is_dirty() {
+            return true;
+        }
+        let answer = rfd::MessageDialog::new()
+            .set_title("Nomus")
+            .set_description("Save changes to the current project first?")
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
+            .show();
+        match answer {
+            rfd::MessageDialogResult::Yes => self.save(false),
+            rfd::MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    /// Saves, asking for a path when needed. Returns whether the project was saved.
+    fn save(&mut self, save_as: bool) -> bool {
+        let path = match (save_as, self.shell.project_path()) {
+            (false, Some(p)) => Some(p.to_path_buf()),
+            _ => Self::project_dialog()
+                .set_file_name(format!(
+                    "{}.{}",
+                    self.shell.project.name,
+                    nomus_project::EXTENSION
+                ))
+                .save_file()
+                .map(with_extension),
+        };
+        let Some(path) = path else { return false };
+        match nomus_project::save(&self.shell.project, &path) {
+            Ok(()) => {
+                self.shell
+                    .notify(format!("Saved {}", path.display()), false);
+                self.shell.mark_saved(path);
+                true
+            }
+            Err(e) => {
+                self.shell.notify(format!("Could not save: {e}"), true);
+                false
+            }
+        }
+    }
+
+    fn handle_file_request(&mut self, req: FileRequest) {
+        match req {
+            FileRequest::New => {
+                if self.confirm_discard() {
+                    let mut p = Project::with_default_kit();
+                    p.name = "Untitled".to_owned();
+                    self.shell.replace_project(p, None);
+                }
+            }
+            FileRequest::Open => {
+                if !self.confirm_discard() {
+                    return;
+                }
+                let Some(path) = Self::project_dialog().pick_file() else {
+                    return;
+                };
+                match nomus_project::load(&path) {
+                    Ok(project) => {
+                        self.shell
+                            .notify(format!("Opened {}", path.display()), false);
+                        self.shell.replace_project(project, Some(path));
+                    }
+                    Err(e) => self.shell.notify(format!("Could not open: {e}"), true),
+                }
+            }
+            FileRequest::Save => {
+                self.save(false);
+            }
+            FileRequest::SaveAs => {
+                self.save(true);
+            }
+        }
+    }
+
+    fn maybe_autosave(&mut self, ctx: &egui::Context) {
+        let revision = self.shell.history.revision();
+        if revision == self.autosaved_revision {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let due = self.last_autosave + AUTOSAVE_SECONDS;
+        if now >= due {
+            self.session.autosave(&self.shell.project);
+            self.autosaved_revision = revision;
+            self.last_autosave = now;
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(due - now));
+        }
+    }
+}
+
+fn with_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some() {
+        path
+    } else {
+        path.with_extension(nomus_project::EXTENSION)
+    }
 }
 
 impl eframe::App for NomusApp {
@@ -19,6 +136,14 @@ impl eframe::App for NomusApp {
             self.shell.set_dsp_load(audio.load());
         }
         self.shell.ui(ui);
+        if let Some(req) = self.shell.take_file_request() {
+            self.handle_file_request(req);
+        }
+        self.maybe_autosave(ui.ctx());
+    }
+
+    fn on_exit(&mut self) {
+        self.session.close();
     }
 }
 
@@ -76,8 +201,18 @@ fn main() -> Result<()> {
                     (None, None)
                 }
             };
-            let shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
-            Ok(Box::new(NomusApp { shell, audio }))
+            let (session, recovered) = Session::open();
+            let mut shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
+            if let Some(project) = recovered {
+                shell.offer_recovery(project);
+            }
+            Ok(Box::new(NomusApp {
+                shell,
+                audio,
+                session,
+                autosaved_revision: 0,
+                last_autosave: 0.0,
+            }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("failed to start the window: {e}"))

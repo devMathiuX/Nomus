@@ -39,6 +39,8 @@ pub struct RenderPlan {
     pub swing: f32,
     /// Pattern length in steps.
     pub length: u16,
+    /// Beats per bar (time-signature numerator), for the metronome accent.
+    pub beats_per_bar: u8,
     /// Channels in rack order (at most [`MAX_CHANNELS`]).
     pub channels: Vec<PlanChannel>,
 }
@@ -49,6 +51,7 @@ impl Default for RenderPlan {
             bpm: 120.0,
             swing: 0.0,
             length: 16,
+            beats_per_bar: 4,
             channels: Vec::new(),
         }
     }
@@ -109,6 +112,7 @@ impl RenderPlan {
             bpm: project.bpm,
             swing: project.swing,
             length: pat.length,
+            beats_per_bar: project.time_signature.numerator.max(1),
             channels,
         }
     }

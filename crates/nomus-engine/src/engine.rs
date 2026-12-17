@@ -1,6 +1,6 @@
 //! The audio-thread engine and its UI-side handle.
 
-use nomus_dsp::{DrumVoice, SynthVoice};
+use nomus_dsp::{Click, DrumVoice, SynthVoice};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::plan::{MAX_CHANNELS, PlanVoice, RenderPlan};
@@ -14,6 +14,8 @@ pub enum EngineCommand {
     Stop,
     /// Swap in a new render plan; the old one is sent back for deallocation.
     SetPlan(Box<RenderPlan>),
+    /// Turn the metronome on or off.
+    SetMetronome(bool),
     /// Audition one channel immediately (e.g. when a step is clicked).
     Audition {
         /// Channel index in the plan.
@@ -96,6 +98,8 @@ pub struct Engine {
     sample_rate: f32,
     plan: Box<RenderPlan>,
     voices: Vec<Voice>,
+    metronome: bool,
+    click: Click,
     playing: bool,
     /// Position in steps since play.
     position: f64,
@@ -161,6 +165,8 @@ impl Engine {
             sample_rate,
             plan: Box::default(),
             voices,
+            metronome: false,
+            click: Click::new(sample_rate),
             playing: false,
             position: 0.0,
             next_step: 0,
@@ -197,6 +203,7 @@ impl Engine {
                     self.next_trigger = 0.0;
                 }
                 EngineCommand::Stop => self.playing = false,
+                EngineCommand::SetMetronome(on) => self.metronome = on,
                 EngineCommand::SetPlan(plan) => {
                     let old = std::mem::replace(&mut self.plan, plan);
                     // Cannot fail: we checked `is_full` above and we are the only producer.
@@ -219,6 +226,11 @@ impl Engine {
     fn trigger_step(&mut self, step: u64) {
         let len = u64::from(self.plan.length.max(1));
         let idx = (step % len) as usize;
+        if self.metronome && step.is_multiple_of(4) {
+            let beat = step / 4;
+            self.click
+                .trigger(beat.is_multiple_of(u64::from(self.plan.beats_per_bar.max(1))));
+        }
         for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
             if let Some(&vel) = ch.steps.get(idx)
                 && vel > 0.0
@@ -253,8 +265,9 @@ impl Engine {
                 l += s * ch.gain_l;
                 r += s * ch.gain_r;
             }
-            l *= MASTER_GAIN;
-            r *= MASTER_GAIN;
+            let c = self.click.next_sample();
+            l = (l + c) * MASTER_GAIN;
+            r = (r + c) * MASTER_GAIN;
             peak_l = peak_l.max(l.abs());
             peak_r = peak_r.max(r.abs());
             left[i] = l;

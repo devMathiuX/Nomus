@@ -23,3 +23,10 @@ All notable changes to this project are documented here. The format follows
 - Audio output through the default device; the Channel Rack now plays, steps audition
   when clicked, and the top bar shows DSP load and a master peak meter.
 - Criterion benchmark of the engine process loop, compared against `main` in CI.
+- File menu and shortcuts: New, Open, Save, Save as (`.nomus` files, atomic writes),
+  unsaved-changes prompt and a dirty marker in the window title.
+- Autosave every 30 s while there are unsaved edits, and crash recovery on next launch.
+- `cargo-fuzz` target for the project loader (`fuzz/`).
+- Per-step velocity: right-drag a lit step; the fill height shows velocity.
+- Swing knob, time-signature selector and metronome (`M`) with bar accent.
+- Tempo drags are one undo step per gesture.

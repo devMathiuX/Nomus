@@ -97,7 +97,26 @@ pub fn knob(
     (response, edit)
 }
 
-/// A single step cell. `playing` highlights the playhead column.
+/// Outcome of interacting with a [`step_cell`] this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepEdit {
+    /// Nothing happened.
+    None,
+    /// Left click: toggle the step.
+    Toggle,
+    /// Right-drag in progress: preview this velocity.
+    PreviewVelocity(u8),
+    /// Right-drag finished: commit `to`, restoring `from` first so undo returns there.
+    CommitVelocity {
+        /// Velocity when the drag started.
+        from: u8,
+        /// Final velocity.
+        to: u8,
+    },
+}
+
+/// A single step cell. Click toggles; right-drag up/down sets velocity (lit steps).
+/// The lit fill's height shows velocity; `playhead` outlines the current column.
 pub fn step_cell(
     ui: &mut Ui,
     palette: &Palette,
@@ -106,32 +125,57 @@ pub fn step_cell(
     velocity: u8,
     group_alt: bool,
     playhead: bool,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+) -> (Response, StepEdit) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let start_id = response.id.with("vel");
+    let mut edit = StepEdit::None;
+    if response.clicked() {
+        edit = StepEdit::Toggle;
+    } else if on && response.dragged_by(egui::PointerButton::Secondary) {
+        if response.drag_started() {
+            ui.data_mut(|d| d.insert_temp(start_id, velocity));
+        }
+        let delta = -response.drag_delta().y;
+        let v = (f32::from(velocity) + delta).round().clamp(1.0, 127.0) as u8;
+        edit = StepEdit::PreviewVelocity(v);
+    } else if on && response.drag_stopped_by(egui::PointerButton::Secondary) {
+        let from = ui.data(|d| d.get_temp::<u8>(start_id)).unwrap_or(velocity);
+        edit = StepEdit::CommitVelocity { from, to: velocity };
+    }
+
     let painter = ui.painter();
     let off = if group_alt {
         palette.bg_raised
     } else {
         palette.line_subtle.gamma_multiply(0.6)
     };
-    let fill = if on {
-        let v = 0.45 + 0.55 * (f32::from(velocity) / 127.0);
-        palette.accent_pulse.gamma_multiply(v)
-    } else if response.hovered() {
-        palette.line_subtle
+    let radius = CornerRadius::same(4);
+    if on {
+        painter.rect_filled(rect, radius, palette.accent_pulse.gamma_multiply(0.28));
+        let t = f32::from(velocity) / 127.0;
+        let mut lit = rect;
+        lit.set_top(rect.bottom() - rect.height() * t);
+        painter.rect_filled(lit, radius, palette.accent_pulse);
     } else {
-        off
-    };
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
+        painter.rect_filled(
+            rect,
+            radius,
+            if response.hovered() {
+                palette.line_subtle
+            } else {
+                off
+            },
+        );
+    }
     if playhead {
         painter.rect_stroke(
             rect,
-            CornerRadius::same(4),
+            radius,
             Stroke::new(1.5, palette.text_primary),
             egui::StrokeKind::Inside,
         );
     }
-    response
+    (response, edit)
 }
 
 /// Transport glyphs, drawn as shapes so no icon font is needed.
@@ -143,6 +187,8 @@ pub enum Glyph {
     Stop,
     /// ●
     Record,
+    /// Metronome (a tick on a small pyramid).
+    Metronome,
 }
 
 /// A square icon button drawing `glyph`; `active` fills it with the accent.
@@ -181,6 +227,27 @@ pub fn glyph_button(
         }
         Glyph::Record => {
             painter.circle_filled(inner.center(), inner.width() * 0.5, fg);
+        }
+        Glyph::Metronome => {
+            let w = inner.width();
+            let body = vec![
+                pos2(inner.center().x - w * 0.22, inner.top()),
+                pos2(inner.center().x + w * 0.22, inner.top()),
+                pos2(inner.right(), inner.bottom()),
+                pos2(inner.left(), inner.bottom()),
+            ];
+            painter.add(Shape::convex_polygon(
+                body,
+                Color32::TRANSPARENT,
+                Stroke::new(1.5, fg),
+            ));
+            painter.line_segment(
+                [
+                    pos2(inner.center().x, inner.bottom() - 1.0),
+                    pos2(inner.right() + w * 0.15, inner.top()),
+                ],
+                Stroke::new(1.5, fg),
+            );
         }
     }
     response

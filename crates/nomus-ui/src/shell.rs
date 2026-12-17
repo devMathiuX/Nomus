@@ -8,9 +8,11 @@ use egui::{
 use nomus_core::{Command, History, PatternId, Project};
 use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, RenderPlan};
 
+pub use file::FileRequest;
+
 use crate::logo;
 use crate::theme::{self, Palette};
-use crate::widgets::{self, Glyph, KnobEdit};
+use crate::widgets::{self, Glyph, KnobEdit, StepEdit};
 
 const PLAY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Space);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -18,6 +20,9 @@ const REDO: KeyboardShortcut =
     KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
 const REDO_ALT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 const TOGGLE_BROWSER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
+
+#[path = "shell_file.rs"]
+mod file;
 
 /// Routes a knob gesture: previews go straight to the model, commits go through history.
 fn knob_edit(
@@ -33,6 +38,77 @@ fn knob_edit(
             cmds.push(make(to));
         }
         KnobEdit::None => {}
+    }
+}
+
+/// Where a row of step cells puts its edits.
+struct RackEdits<'a> {
+    cmds: &'a mut Vec<Command>,
+    preview: &'a mut Vec<Command>,
+    auditions: &'a mut Vec<(usize, f32)>,
+}
+
+/// Draws one channel's step cells and turns gestures into commands.
+fn step_row(
+    ui: &mut Ui,
+    p: &Palette,
+    pattern: &nomus_core::Pattern,
+    channel: nomus_core::ChannelId,
+    index: usize,
+    playhead: Option<u16>,
+    out: &mut RackEdits<'_>,
+) {
+    for i in 0..pattern.length {
+        let step = pattern.step(channel, i);
+        let alt = (i / 4) % 2 == 0;
+        let (r, edit) = widgets::step_cell(
+            ui,
+            p,
+            vec2(22.0, 24.0),
+            step.on,
+            step.velocity,
+            alt,
+            playhead == Some(i),
+        );
+        let set = |step: nomus_core::Step| Command::SetStep {
+            pattern: pattern.id,
+            channel,
+            index: i,
+            step,
+        };
+        match edit {
+            StepEdit::Toggle => {
+                if !step.on {
+                    out.auditions
+                        .push((index, f32::from(step.velocity) / 127.0));
+                }
+                out.cmds.push(set(nomus_core::Step {
+                    on: !step.on,
+                    ..step
+                }));
+            }
+            StepEdit::PreviewVelocity(v) => out.preview.push(set(nomus_core::Step {
+                velocity: v,
+                ..step
+            })),
+            StepEdit::CommitVelocity { from, to } => {
+                out.preview.push(set(nomus_core::Step {
+                    velocity: from,
+                    ..step
+                }));
+                out.cmds.push(set(nomus_core::Step {
+                    velocity: to,
+                    ..step
+                }));
+            }
+            StepEdit::None => {}
+        }
+        if r.hovered() && step.on {
+            r.on_hover_text(format!(
+                "Velocity {}  (right-drag to change)",
+                step.velocity
+            ));
+        }
     }
 }
 
@@ -103,6 +179,9 @@ pub struct Shell {
     browser_open: bool,
     about_open: bool,
     reduce_motion: bool,
+    metronome: bool,
+    /// Tempo when the current BPM drag started (the whole drag is one undo step).
+    bpm_drag_start: Option<f32>,
     transport: Transport,
     engine: Option<EngineHandle>,
     /// The project changed in a way the current render plan does not reflect.
@@ -111,6 +190,7 @@ pub struct Shell {
     sent_pattern: Option<PatternId>,
     meter: [f32; 2],
     dsp_load: f32,
+    files: file::FileState,
 }
 
 impl Shell {
@@ -132,6 +212,8 @@ impl Shell {
             browser_open: true,
             about_open: false,
             reduce_motion: false,
+            metronome: false,
+            bpm_drag_start: None,
             transport: Transport::default(),
             engine,
             plan_dirty: true,
@@ -139,6 +221,7 @@ impl Shell {
             sent_pattern: None,
             meter: [0.0; 2],
             dsp_load: 0.0,
+            files: file::FileState::default(),
         }
     }
 
@@ -262,6 +345,8 @@ impl Shell {
         let now = ui.input(|i| i.time);
         self.poll_engine(now);
         self.handle_shortcuts(ui, now);
+        self.handle_file_shortcuts(ui);
+        self.update_title(ui);
         let beat = self.beat_position(now);
 
         egui::Panel::top("top_bar")
@@ -308,6 +393,7 @@ impl Shell {
         if self.about_open {
             self.about(ui, beat);
         }
+        self.banners(ui, now);
 
         self.sync_engine();
 
@@ -338,7 +424,9 @@ impl Shell {
             if r.on_hover_text("About Nomus").clicked() {
                 self.about_open = true;
             }
-            ui.add_space(12.0);
+            ui.add_space(4.0);
+            self.file_menu(ui);
+            ui.add_space(8.0);
 
             let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 26.0)
                 .on_hover_text("Play / pause (Space)");
@@ -352,6 +440,12 @@ impl Shell {
             }
             widgets::glyph_button(ui, &p, Glyph::Record, false, 26.0)
                 .on_hover_text("Record arm (available with audio recording)");
+            let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
+                .on_hover_text("Metronome (M)");
+            if metro.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
+                self.metronome = !self.metronome;
+                self.send(EngineCommand::SetMetronome(self.metronome));
+            }
             ui.add_space(12.0);
 
             let mut bpm = self.project.bpm;
@@ -364,9 +458,9 @@ impl Shell {
                         .suffix(" BPM"),
                 )
                 .on_hover_text("Tempo. Drag or type a value.");
-            if drag.changed() {
-                self.edit(Command::SetBpm(bpm));
-            }
+            self.bpm_edit(&drag, bpm);
+            self.time_signature(ui);
+            self.swing_knob(ui);
 
             let steps = (beat * 4.0).floor() as u64;
             let bar = steps / 16 + 1;
@@ -423,6 +517,74 @@ impl Shell {
                 }
             });
         });
+    }
+
+    /// Live tempo preview while dragging; one undoable edit per gesture or typed value.
+    fn bpm_edit(&mut self, drag: &egui::Response, bpm: f32) {
+        if drag.drag_started() {
+            self.bpm_drag_start = Some(self.project.bpm);
+        }
+        if drag.changed() {
+            if self.bpm_drag_start.is_some() {
+                let _ = Command::SetBpm(bpm).apply(&mut self.project);
+                self.plan_dirty = true;
+            } else {
+                self.edit(Command::SetBpm(bpm));
+            }
+        }
+        if drag.drag_stopped()
+            && let Some(start) = self.bpm_drag_start.take()
+        {
+            let end = self.project.bpm;
+            let _ = Command::SetBpm(start).apply(&mut self.project);
+            self.edit(Command::SetBpm(end));
+        }
+    }
+
+    fn swing_knob(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let (r, edit) = widgets::knob(ui, &p, self.project.swing, 0.0..=1.0, 0.0, 22.0);
+        r.on_hover_text(format!(
+            "Swing {:.0}%  (drag, double-click = straight)",
+            self.project.swing * 100.0
+        ));
+        match edit {
+            KnobEdit::Preview(v) => {
+                let _ = Command::SetSwing(v).apply(&mut self.project);
+                self.plan_dirty = true;
+            }
+            KnobEdit::Commit { from, to } => {
+                let _ = Command::SetSwing(from).apply(&mut self.project);
+                self.edit(Command::SetSwing(to));
+            }
+            KnobEdit::None => {}
+        }
+        ui.label(RichText::new("SWING").size(10.0).color(p.text_muted));
+    }
+
+    fn time_signature(&mut self, ui: &mut Ui) {
+        let ts = self.project.time_signature;
+        let mut chosen = ts;
+        egui::ComboBox::from_id_salt("time_signature")
+            .width(52.0)
+            .selected_text(
+                RichText::new(format!("{}/{}", ts.numerator, ts.denominator))
+                    .font(FontId::monospace(13.0)),
+            )
+            .show_ui(ui, |ui| {
+                for (n, d) in [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)] {
+                    let value = nomus_core::TimeSignature {
+                        numerator: n,
+                        denominator: d,
+                    };
+                    ui.selectable_value(&mut chosen, value, format!("{n}/{d}"));
+                }
+            })
+            .response
+            .on_hover_text("Time signature");
+        if chosen != ts {
+            self.edit(Command::SetTimeSignature(chosen));
+        }
     }
 
     fn browser(&mut self, ui: &mut Ui) {
@@ -539,33 +701,12 @@ impl Shell {
                     .fill(p.bg_raised);
                 ui.add(name).on_hover_text("Channel");
                 ui.add_space(6.0);
-                for i in 0..pattern.length {
-                    let step = pattern.step(ch.id, i);
-                    let alt = (i / 4) % 2 == 0;
-                    let r = widgets::step_cell(
-                        ui,
-                        &p,
-                        vec2(22.0, 24.0),
-                        step.on,
-                        step.velocity,
-                        alt,
-                        playhead == Some(i),
-                    );
-                    if r.clicked() {
-                        if !step.on {
-                            auditions.push((index, f32::from(step.velocity) / 127.0));
-                        }
-                        cmds.push(Command::SetStep {
-                            pattern: pattern.id,
-                            channel: ch.id,
-                            index: i,
-                            step: nomus_core::Step {
-                                on: !step.on,
-                                ..step
-                            },
-                        });
-                    }
-                }
+                let mut edits = RackEdits {
+                    cmds: &mut cmds,
+                    preview: &mut preview,
+                    auditions: &mut auditions,
+                };
+                step_row(ui, &p, &pattern, ch.id, index, playhead, &mut edits);
             });
         }
         self.apply_rack_edits(preview, cmds, auditions);

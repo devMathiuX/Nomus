@@ -1,7 +1,7 @@
 //! Serialization snapshots and round trips.
 
 use nomus_core::{Command, History, Project};
-use nomus_project::{FORMAT_VERSION, ProjectError, from_str, to_string};
+use nomus_project::{FORMAT_VERSION, ProjectError, from_str, load, save, to_string};
 
 fn demo() -> Project {
     let mut p = Project::with_default_kit();
@@ -68,4 +68,23 @@ proptest::proptest! {
     fn never_panics(s in "\\PC*") {
         let _ = from_str(&s);
     }
+}
+
+#[test]
+fn save_and_load_files_atomically() {
+    let dir = std::env::temp_dir().join(format!("nomus-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("beat.nomus");
+    let p = demo();
+    save(&p, &path).unwrap();
+    assert!(
+        !dir.join("beat.nomus.tmp").exists(),
+        "temporary file is renamed away"
+    );
+    assert_eq!(load(&path).unwrap(), p);
+    assert!(matches!(
+        load(&dir.join("missing.nomus")),
+        Err(ProjectError::Io { .. })
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -11,4 +11,4 @@ mod shell;
 pub mod theme;
 pub mod widgets;
 
-pub use shell::{Shell, Tab};
+pub use shell::{FileRequest, Shell, Tab};
