@@ -31,7 +31,7 @@ pub enum FileRequest {
     Save,
     /// Ask for a path and save there.
     SaveAs,
-    /// Ask for a path and render the current pattern to a WAV file.
+    /// Ask for a path and render the current pattern or song to an audio file.
     Export(super::export::ExportSettings),
 }
 

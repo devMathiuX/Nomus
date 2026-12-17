@@ -120,9 +120,14 @@ impl NomusApp {
                 || "nomus-export".to_owned(),
                 |s| s.to_string_lossy().into_owned(),
             );
+        let (filter, ext) = if settings.format.is_flac() {
+            ("FLAC audio", "flac")
+        } else {
+            ("WAV audio", "wav")
+        };
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("WAV audio", &["wav"])
-            .set_file_name(format!("{stem}.wav"))
+            .add_filter(filter, &[ext])
+            .set_file_name(format!("{stem}.{ext}"))
             .save_file()
         else {
             return;
@@ -133,12 +138,17 @@ impl NomusApp {
             loops: settings.loops,
             tail_seconds: 2.0,
             depth: match settings.format {
-                ExportFormat::Wav16 => nomus_io::BitDepth::Int16,
-                ExportFormat::Wav24 => nomus_io::BitDepth::Int24,
+                ExportFormat::Wav16 | ExportFormat::Flac16 => nomus_io::BitDepth::Int16,
+                ExportFormat::Wav24 | ExportFormat::Flac24 => nomus_io::BitDepth::Int24,
                 ExportFormat::Wav32Float => nomus_io::BitDepth::Float32,
             },
+            container: if settings.format.is_flac() {
+                nomus_io::Container::Flac
+            } else {
+                nomus_io::Container::Wav
+            },
         };
-        match nomus_io::export_wav(&path, &job) {
+        match nomus_io::export(&path, &job) {
             Ok(frames) => self.shell.notify(
                 format!(
                     "Exported {:.1} s to {}",

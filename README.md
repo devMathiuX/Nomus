@@ -57,7 +57,7 @@ Regenerate brand assets (SVG logos, app icons) with `cargo xtask brand`.
 | Metronome | `M` |
 | Record arm (MIDI) | `R` |
 | Step velocity | right-drag a lit step |
-| Export WAV | `Ctrl/Cmd+R` |
+| Export audio (WAV, FLAC) | `Ctrl/Cmd+R` |
 | Toggle browser | `Ctrl/Cmd+B` |
 | Preview / add sample | click / double-click a file in the browser |
 | Pattern / song mode | `L` |
