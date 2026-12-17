@@ -162,7 +162,7 @@ fn v2_files_without_notes_still_load() {
         }
     }
     let v2 = format!("{}{}", &v3[..start], v3[end..].trim_start_matches(','))
-        .replace("format_version: 4", "format_version: 2");
+        .replace("format_version: 5", "format_version: 2");
     let p = from_str(&v2).unwrap();
     assert!(p.patterns[0].notes.is_empty());
 }

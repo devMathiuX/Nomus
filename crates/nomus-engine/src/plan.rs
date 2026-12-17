@@ -2,8 +2,123 @@
 
 use std::sync::Arc;
 
-use nomus_core::{Instrument, PatternId, Project, SynthParams, TICKS_PER_STEP, Waveform};
-use nomus_dsp::{DrumKind, OscSettings, SampleData, SynthSettings, Wave};
+use nomus_core::{
+    Effect, FX_SLOTS, Instrument, MIXER_INSERTS, PatternId, Project, SynthParams, TICKS_PER_STEP,
+    Waveform,
+};
+use nomus_dsp::{DrumKind, EffectParams, OscSettings, SampleData, SynthSettings, Wave};
+
+/// Mixer tracks in a plan: index 0 is the master, `1..=MIXER_INSERTS` the inserts.
+pub const MIXER_TRACKS: usize = MIXER_INSERTS as usize + 1;
+
+/// One mixer track, ready to render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanTrack {
+    /// Left gain (volume × balance, zero when muted or not soloed).
+    pub gain_l: f32,
+    /// Right gain.
+    pub gain_r: f32,
+    /// Effect slots (times already converted to seconds).
+    pub effects: [Option<EffectParams>; FX_SLOTS],
+}
+
+impl Default for PlanTrack {
+    fn default() -> Self {
+        Self {
+            gain_l: 1.0,
+            gain_r: 1.0,
+            effects: [None; FX_SLOTS],
+        }
+    }
+}
+
+/// The mixer part of a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanMixer {
+    /// Tracks: master first, then inserts.
+    pub tracks: [PlanTrack; MIXER_TRACKS],
+    /// Master limiter ceiling, dBFS.
+    pub limiter_ceiling_db: f32,
+}
+
+impl Default for PlanMixer {
+    fn default() -> Self {
+        Self {
+            tracks: [PlanTrack::default(); MIXER_TRACKS],
+            limiter_ceiling_db: -0.3,
+        }
+    }
+}
+
+/// Converts a stored effect to DSP parameters at `bpm`.
+pub fn effect_params(e: &Effect, bpm: f32) -> EffectParams {
+    match *e {
+        Effect::Eq3 {
+            low_db,
+            mid_db,
+            high_db,
+        } => EffectParams::Eq3 {
+            low_db,
+            mid_db,
+            high_db,
+        },
+        Effect::Compressor {
+            threshold_db,
+            ratio,
+            attack,
+            release,
+            makeup_db,
+        } => EffectParams::Compressor {
+            threshold_db,
+            ratio,
+            attack,
+            release,
+            makeup_db,
+        },
+        Effect::Delay {
+            beats,
+            feedback,
+            mix,
+        } => EffectParams::Delay {
+            time: beats * 60.0 / bpm.max(1.0),
+            feedback,
+            mix,
+        },
+        Effect::Reverb { size, damping, mix } => EffectParams::Reverb { size, damping, mix },
+    }
+}
+
+fn pan_gains(volume: f32, pan: f32) -> (f32, f32) {
+    let angle = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    (
+        volume * angle.cos() * std::f32::consts::SQRT_2,
+        volume * angle.sin() * std::f32::consts::SQRT_2,
+    )
+}
+
+/// Compiles the project mixer.
+fn plan_mixer(project: &Project) -> PlanMixer {
+    let mut m = PlanMixer {
+        limiter_ceiling_db: project.mixer.limiter_ceiling_db,
+        ..PlanMixer::default()
+    };
+    for (i, out) in m.tracks.iter_mut().enumerate() {
+        let index = i as u8;
+        let Some(t) = project.mixer.track(index) else {
+            continue;
+        };
+        let volume = if project.mixer.is_audible(index) {
+            t.volume
+        } else {
+            0.0
+        };
+        (out.gain_l, out.gain_r) = pan_gains(volume, t.pan);
+        for (slot, e) in out.effects.iter_mut().zip(&t.effects) {
+            *slot = e.as_ref().map(|e| effect_params(e, project.bpm));
+        }
+    }
+    m
+}
 
 /// Maximum number of channels the engine renders (voices are preallocated for this many).
 pub const MAX_CHANNELS: usize = 128;
@@ -47,6 +162,8 @@ pub struct PlanChannel {
     pub steps: Vec<f32>,
     /// Piano-roll notes starting inside the pattern, sorted by start tick.
     pub notes: Vec<PlanNote>,
+    /// Mixer track the channel feeds (`0` = master).
+    pub insert: u8,
 }
 
 /// Everything the audio thread needs, precomputed off-thread.
@@ -62,6 +179,8 @@ pub struct RenderPlan {
     pub beats_per_bar: u8,
     /// Channels in rack order (at most [`MAX_CHANNELS`]).
     pub channels: Vec<PlanChannel>,
+    /// Mixer inserts, master and limiter.
+    pub mixer: PlanMixer,
 }
 
 impl Default for RenderPlan {
@@ -72,6 +191,7 @@ impl Default for RenderPlan {
             length: 16,
             beats_per_bar: 4,
             channels: Vec::new(),
+            mixer: PlanMixer::default(),
         }
     }
 }
@@ -159,6 +279,7 @@ impl RenderPlan {
                     gain_r,
                     steps,
                     notes,
+                    insert: ch.insert.min(MIXER_INSERTS),
                 }
             })
             .collect();
@@ -168,6 +289,7 @@ impl RenderPlan {
             length: pat.length,
             beats_per_bar: project.time_signature.numerator.max(1),
             channels,
+            mixer: plan_mixer(project),
         }
     }
 }
@@ -191,12 +313,8 @@ fn channel_base(
         0.0
     };
     // Constant-power pan law, unity at centre.
-    let angle = (ch.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-    (
-        voice,
-        gain * angle.cos() * std::f32::consts::SQRT_2,
-        gain * angle.sin() * std::f32::consts::SQRT_2,
-    )
+    let (l, r) = pan_gains(gain, ch.pan);
+    (voice, l, r)
 }
 
 /// Longest song the engine plays, in steps (the plan length is a `u16`).
@@ -233,6 +351,7 @@ impl RenderPlan {
                     gain_r,
                     steps: vec![0.0; len as usize],
                     notes: Vec::new(),
+                    insert: ch.insert.min(MIXER_INSERTS),
                 }
             })
             .collect();
@@ -293,6 +412,7 @@ impl RenderPlan {
                         gain_r: 1.0,
                         steps,
                         notes: Vec::new(),
+                        insert: 0,
                     });
                 }
             }
@@ -306,6 +426,7 @@ impl RenderPlan {
             length: len as u16,
             beats_per_bar: project.time_signature.numerator.max(1),
             channels,
+            mixer: plan_mixer(project),
         }
     }
 }

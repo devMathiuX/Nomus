@@ -414,3 +414,132 @@ fn chord_notes_all_sound() {
     let rms = |b: &[f32]| (b.iter().map(|s| s * s).sum::<f32>() / b.len() as f32).sqrt();
     assert!(rms(&three) > rms(&one) * 1.3);
 }
+
+/// Kick on every beat, routed to insert 1.
+fn routed_kick() -> Project {
+    let (mut p, _) = kit_with(&[(0, 0), (0, 4), (0, 8), (0, 12)]);
+    Command::SetChannelInsert {
+        channel: p.channels[0].id,
+        insert: 1,
+    }
+    .apply(&mut p)
+    .unwrap();
+    p
+}
+
+fn set_insert(p: &mut Project, f: impl FnOnce(&mut nomus_core::MixerTrack)) {
+    let mut t = p.mixer.inserts[0].clone();
+    f(&mut t);
+    Command::SetMixerTrack { index: 1, track: t }
+        .apply(p)
+        .unwrap();
+}
+
+fn peak(buf: &[f32]) -> f32 {
+    buf.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+#[test]
+fn inserts_route_and_mute() {
+    let mut p = routed_kick();
+    let pat = p.patterns[0].id;
+    let (l, _) = render_offline(RenderPlan::compile(&p, pat), SR, 48_000, 128);
+    assert!(peak(&l) > 0.1, "routed channel is heard");
+    set_insert(&mut p, |t| t.mute = true);
+    let (l, _) = render_offline(RenderPlan::compile(&p, pat), SR, 48_000, 128);
+    assert_eq!(peak(&l), 0.0, "muted insert is silent");
+}
+
+#[test]
+fn insert_effects_change_the_sound() {
+    let mut p = routed_kick();
+    let pat = p.patterns[0].id;
+    let (dry, _) = render_offline(RenderPlan::compile(&p, pat), SR, 48_000, 128);
+    set_insert(&mut p, |t| {
+        t.effects[0] = Some(nomus_core::Effect::Eq3 {
+            low_db: -18.0,
+            mid_db: 0.0,
+            high_db: 0.0,
+        });
+    });
+    let (cut, _) = render_offline(RenderPlan::compile(&p, pat), SR, 48_000, 128);
+    assert!(
+        peak(&cut) < peak(&dry) * 0.7,
+        "{} vs {}",
+        peak(&cut),
+        peak(&dry)
+    );
+}
+
+#[test]
+fn master_limiter_holds_the_ceiling() {
+    let mut p = routed_kick();
+    let pat = p.patterns[0].id;
+    set_insert(&mut p, |t| t.volume = 1.25);
+    Command::SetChannelVolume {
+        channel: p.channels[0].id,
+        volume: 1.25,
+    }
+    .apply(&mut p)
+    .unwrap();
+    // A delay with high feedback piles up energy.
+    set_insert(&mut p, |t| {
+        t.effects[0] = Some(nomus_core::Effect::Delay {
+            beats: 0.25,
+            feedback: 0.9,
+            mix: 1.0,
+        });
+    });
+    Command::SetLimiterCeiling(-6.0).apply(&mut p).unwrap();
+    let (l, r) = render_offline(RenderPlan::compile(&p, pat), SR, 96_000, 128);
+    let ceiling = 10f32.powf(-6.0 / 20.0);
+    assert!(peak(&l) <= ceiling + 1e-5 && peak(&r) <= ceiling + 1e-5);
+}
+
+#[test]
+fn effect_swaps_never_allocate_on_the_audio_thread() {
+    let mut p = routed_kick();
+    let pat = p.patterns[0].id;
+    let first = RenderPlan::compile(&p, pat);
+    set_insert(&mut p, |t| {
+        t.effects = [
+            Some(nomus_core::Effect::DEFAULTS[0]),
+            Some(nomus_core::Effect::DEFAULTS[1]),
+            Some(nomus_core::Effect::DEFAULTS[2]),
+            Some(nomus_core::Effect::DEFAULTS[3]),
+        ];
+    });
+    let second = RenderPlan::compile(&p, pat);
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut sync = nomus_engine::FxSync::default();
+    // Commands (and their units) are built here, on the "UI thread".
+    let mut cmds: Vec<EngineCommand> = sync.commands(&first, SR);
+    cmds.push(EngineCommand::SetPlan(Box::new(first)));
+    cmds.push(EngineCommand::Play);
+    let mut later: Vec<EngineCommand> = sync.commands(&second, SR);
+    assert_eq!(later.len(), 4, "four new units");
+    later.push(EngineCommand::SetPlan(Box::new(second)));
+    for c in cmds {
+        handle.send(c).unwrap();
+    }
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    let mut meters = 0;
+    for block in 0..1_000 {
+        if block == 200 {
+            for c in later.drain(..) {
+                handle.send(c).unwrap();
+            }
+        }
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+        handle.drain_events(|e| {
+            if let nomus_engine::EngineEvent::TrackMeters(m) = e
+                && m[1][0] > 0.0
+            {
+                meters += 1;
+            }
+        });
+    }
+    assert!(meters > 0, "insert 1 meter moved");
+    assert!(l.iter().all(|v| v.is_finite()));
+}

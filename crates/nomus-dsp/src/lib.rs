@@ -5,12 +5,14 @@
 
 mod click;
 mod drum;
+mod fx;
 mod rng;
 mod sampler;
 mod synth;
 
 pub use click::Click;
 pub use drum::{DrumKind, DrumVoice};
+pub use fx::{EffectParams, EffectUnit, MAX_DELAY_SECONDS};
 pub use rng::Noise;
 pub use sampler::{SampleData, SamplerVoice};
 pub use synth::{OscSettings, POLYPHONY, Synth, SynthSettings, Wave};
