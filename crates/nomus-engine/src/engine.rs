@@ -147,6 +147,8 @@ pub struct Engine {
     next_step: u64,
     /// Position (in steps) at which `next_step` fires, swing included.
     next_trigger: f64,
+    /// Offline renders stop the transport when this step is reached (voices ring out).
+    stop_at_step: Option<u64>,
     commands: Consumer<EngineCommand>,
     events: Producer<EngineEvent>,
     garbage: Producer<Box<RenderPlan>>,
@@ -213,6 +215,7 @@ impl Engine {
             position: 0.0,
             next_step: 0,
             next_trigger: 0.0,
+            stop_at_step: None,
             commands: cmd_rx,
             events: ev_tx,
             garbage: gb_tx,
@@ -305,7 +308,11 @@ impl Engine {
         let mut peak_r = 0.0f32;
         for i in 0..frames {
             if self.playing {
-                while self.position >= self.next_trigger {
+                while self.playing && self.position >= self.next_trigger {
+                    if self.stop_at_step.is_some_and(|stop| self.next_step >= stop) {
+                        self.playing = false;
+                        break;
+                    }
                     self.trigger_step(self.next_step);
                     self.next_step += 1;
                     self.next_trigger =
@@ -349,7 +356,30 @@ pub fn render_offline(
     frames: usize,
     block: usize,
 ) -> (Vec<f32>, Vec<f32>) {
+    render(plan, sample_rate, frames, block, None)
+}
+
+/// Like [`render_offline`], but stops triggering once `steps` steps have played, so the
+/// rest of the render holds only ringing voices (an export's release tail).
+pub fn render_offline_steps(
+    plan: RenderPlan,
+    sample_rate: f32,
+    frames: usize,
+    block: usize,
+    steps: u64,
+) -> (Vec<f32>, Vec<f32>) {
+    render(plan, sample_rate, frames, block, Some(steps))
+}
+
+fn render(
+    plan: RenderPlan,
+    sample_rate: f32,
+    frames: usize,
+    block: usize,
+    stop_at_step: Option<u64>,
+) -> (Vec<f32>, Vec<f32>) {
     let (mut engine, mut handle) = Engine::new(sample_rate);
+    engine.stop_at_step = stop_at_step;
     let _ = handle.send(EngineCommand::SetPlan(Box::new(plan)));
     let _ = handle.send(EngineCommand::Play);
     let mut left = vec![0.0; frames];

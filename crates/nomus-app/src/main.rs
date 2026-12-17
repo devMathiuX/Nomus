@@ -9,13 +9,15 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use nomus_core::{Command, Project};
 use nomus_io::AudioOutput;
-use nomus_ui::{FileRequest, SampleBackend, SampleData, Shell};
+use nomus_ui::{ExportFormat, ExportSettings, FileRequest, SampleBackend, SampleData, Shell};
 use session::{AUTOSAVE_SECONDS, Session};
 
 struct NomusApp {
     shell: Shell,
     /// Keeps the audio stream alive; `None` when no output device is available.
     audio: Option<AudioOutput>,
+    /// Engine sample rate (samples are decoded at it; exports render at it).
+    sample_rate: u32,
     session: Session,
     autosaved_revision: u64,
     last_autosave: f64,
@@ -102,6 +104,48 @@ impl NomusApp {
             FileRequest::SaveAs => {
                 self.save(true);
             }
+            FileRequest::Export(settings) => self.export(settings),
+        }
+    }
+
+    /// Renders the current pattern to a WAV file chosen by the user.
+    fn export(&mut self, settings: ExportSettings) {
+        let stem = self
+            .shell
+            .project_path()
+            .and_then(Path::file_stem)
+            .map_or_else(
+                || "nomus-export".to_owned(),
+                |s| s.to_string_lossy().into_owned(),
+            );
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("WAV audio", &["wav"])
+            .set_file_name(format!("{stem}.wav"))
+            .save_file()
+        else {
+            return;
+        };
+        let job = nomus_io::ExportJob {
+            plan: self.shell.export_plan(),
+            sample_rate: self.sample_rate,
+            loops: settings.loops,
+            tail_seconds: 2.0,
+            depth: match settings.format {
+                ExportFormat::Wav16 => nomus_io::BitDepth::Int16,
+                ExportFormat::Wav24 => nomus_io::BitDepth::Int24,
+                ExportFormat::Wav32Float => nomus_io::BitDepth::Float32,
+            },
+        };
+        match nomus_io::export_wav(&path, &job) {
+            Ok(frames) => self.shell.notify(
+                format!(
+                    "Exported {:.1} s to {}",
+                    frames as f64 / f64::from(self.sample_rate),
+                    path.display()
+                ),
+                false,
+            ),
+            Err(e) => self.shell.notify(format!("Export failed: {e}"), true),
         }
     }
 
@@ -236,6 +280,7 @@ fn main() -> Result<()> {
             Ok(Box::new(NomusApp {
                 shell,
                 audio,
+                sample_rate,
                 session,
                 autosaved_revision: 0,
                 last_autosave: 0.0,

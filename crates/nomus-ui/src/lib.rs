@@ -12,4 +12,4 @@ pub mod theme;
 pub mod widgets;
 
 pub use nomus_engine::SampleData;
-pub use shell::{FileRequest, SampleBackend, Shell, Tab};
+pub use shell::{ExportFormat, ExportSettings, FileRequest, SampleBackend, Shell, Tab};
