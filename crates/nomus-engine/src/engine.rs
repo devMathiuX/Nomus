@@ -99,6 +99,17 @@ pub enum EngineEvent {
     },
     /// Post-fader peak levels of every mixer track in this block (`[0]` = master).
     TrackMeters([[f32; 2]; MIXER_TRACKS]),
+    /// A live MIDI note reached the MIDI target channel (used for recording).
+    MidiNote {
+        /// MIDI key.
+        key: u8,
+        /// Velocity `1..=127`, or `0` for a note-off.
+        velocity: u8,
+        /// Transport position when the block that handled it started, in steps.
+        steps: f64,
+        /// Whether the transport was running.
+        playing: bool,
+    },
 }
 
 const COMMAND_CAPACITY: usize = 256;
@@ -382,21 +393,33 @@ impl Engine {
         }
     }
 
+    fn push_midi_note(&mut self, key: u8, velocity: u8) {
+        let _ = self.events.push(EngineEvent::MidiNote {
+            key,
+            velocity,
+            steps: self.position,
+            playing: self.playing,
+        });
+    }
+
     fn handle_midi(&mut self) {
         while let Ok(e) = self.midi.pop() {
             match e {
                 MidiEvent::AllNotesOff => self.release_held(),
                 MidiEvent::NoteOn { key, velocity } => {
                     let key = key.min(127);
+                    let velocity = velocity.clamp(1, 127);
                     if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
-                        v.hold(key, f32::from(velocity.min(127)) / 127.0);
+                        v.hold(key, f32::from(velocity) / 127.0);
                         self.held[usize::from(key)] = true;
+                        self.push_midi_note(key, velocity);
                     }
                 }
                 MidiEvent::NoteOff { key } => {
                     let key = key.min(127);
                     if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
                         v.release(key);
+                        self.push_midi_note(key, 0);
                     }
                     self.held[usize::from(key)] = false;
                 }

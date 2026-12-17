@@ -4,7 +4,7 @@
 //! Clip gestures preview by applying [`Command::SetClips`] directly and commit one history
 //! entry on release, like the Piano Roll.
 
-use egui::{Align2, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::{Align2, CornerRadius, FontId, Key, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use egui::{pos2, vec2};
 use nomus_core::{Clip, ClipSource, Command, PLAYLIST_TRACKS};
 use nomus_engine::RenderPlan;
@@ -101,7 +101,7 @@ impl Shell {
     /// Pattern / song switch in the top bar (`L` toggles).
     pub(super) fn mode_toggle(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        let toggle = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L));
+        let toggle = super::plain_key(ui, Key::L);
         let mut song = self.song_mode ^ toggle;
         egui::Frame::new()
             .fill(p.bg_raised)

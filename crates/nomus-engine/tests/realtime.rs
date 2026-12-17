@@ -597,3 +597,60 @@ fn live_midi_plays_the_target_channel_without_allocating() {
         "retargeting released the note"
     );
 }
+
+#[test]
+fn live_midi_notes_are_reported_with_the_transport_position() {
+    use nomus_engine::{EngineEvent, MidiEvent};
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut midi = handle.take_midi_input().expect("midi input");
+    handle
+        .send(EngineCommand::SetPlan(Box::new(synth_notes(&[]))))
+        .unwrap();
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    let mut notes = Vec::new();
+    let mut run = |engine: &mut Engine, handle: &mut nomus_engine::EngineHandle, blocks| {
+        for _ in 0..blocks {
+            assert_no_alloc(|| engine.process(&mut l, &mut r));
+        }
+        handle.drain_events(|e| {
+            if let EngineEvent::MidiNote {
+                key,
+                velocity,
+                steps,
+                playing,
+            } = e
+            {
+                notes.push((key, velocity, steps, playing));
+            }
+        });
+    };
+    // No target: nothing is reported.
+    midi.push(MidiEvent::NoteOn {
+        key: 60,
+        velocity: 90,
+    })
+    .unwrap();
+    run(&mut engine, &mut handle, 2);
+    handle.send(EngineCommand::SetMidiTarget(Some(0))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    run(&mut engine, &mut handle, 100);
+    midi.push(MidiEvent::NoteOn {
+        key: 62,
+        velocity: 0,
+    })
+    .unwrap();
+    run(&mut engine, &mut handle, 100);
+    midi.push(MidiEvent::NoteOff { key: 62 }).unwrap();
+    run(&mut engine, &mut handle, 1);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    let (key, velocity, on, playing) = notes[0];
+    assert_eq!(
+        (key, velocity, playing),
+        (62, 1, true),
+        "velocity clamps to 1"
+    );
+    let (key, velocity, off, _) = notes[1];
+    assert_eq!((key, velocity), (62, 0));
+    assert!(on > 0.0 && off > on, "positions advance: {on} {off}");
+}

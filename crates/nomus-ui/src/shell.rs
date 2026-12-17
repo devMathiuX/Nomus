@@ -42,6 +42,12 @@ mod playlist;
 #[path = "shell_mixer.rs"]
 mod mixer;
 
+#[path = "shell_pattern.rs"]
+mod pattern;
+
+#[path = "shell_record.rs"]
+mod record;
+
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
 
@@ -242,6 +248,14 @@ pub struct Shell {
     playlist: playlist::PlaylistState,
     /// Mixer slot whose effect editor is open: (track, slot).
     fx_editing: Option<(u8, usize)>,
+    patterns: pattern::PatternState,
+    record: record::RecordState,
+}
+
+/// Consumes a bare key press used as a shortcut, unless a text field (or another widget
+/// that takes typing) has keyboard focus.
+pub(crate) fn plain_key(ui: &Ui, key: Key) -> bool {
+    !ui.memory(|m| m.focused().is_some()) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key))
 }
 
 impl Shell {
@@ -282,6 +296,8 @@ impl Shell {
             piano: piano_roll::PianoState::default(),
             playlist: playlist::PlaylistState::default(),
             fx_editing: None,
+            patterns: pattern::PatternState::default(),
+            record: record::RecordState::default(),
         }
     }
 
@@ -326,6 +342,7 @@ impl Shell {
         let mut latest = None;
         let mut peak = [0.0f32; 2];
         let mut tracks = [[0.0f32; 2]; MIXER_TRACKS];
+        let mut live = Vec::new();
         engine.drain_events(|e| match e {
             EngineEvent::Position { playing, steps } => latest = Some((playing, steps)),
             EngineEvent::Meter { left, right } => {
@@ -338,7 +355,21 @@ impl Shell {
                     acc[1] = acc[1].max(v[1]);
                 }
             }
+            EngineEvent::MidiNote {
+                key,
+                velocity,
+                steps,
+                playing,
+            } => live.push(record::LiveNote {
+                key,
+                velocity,
+                steps,
+                playing,
+            }),
         });
+        if !live.is_empty() {
+            self.record_midi(&live);
+        }
         for (m, p) in self.track_meters.iter_mut().zip(tracks) {
             m[0] = p[0].max(m[0] * 0.8);
             m[1] = p[1].max(m[1] * 0.8);
@@ -383,6 +414,7 @@ impl Shell {
             self.sync_engine();
             self.send(EngineCommand::Play);
         } else {
+            self.commit_take();
             self.send(EngineCommand::Stop);
         }
     }
@@ -402,6 +434,9 @@ impl Shell {
         });
         if play {
             self.toggle_play(now);
+        }
+        if redo || undo {
+            self.commit_take();
         }
         if redo {
             self.history.redo(&mut self.project);
@@ -499,6 +534,32 @@ impl Shell {
         }
     }
 
+    /// Play, stop, record-arm and metronome buttons.
+    fn transport_buttons(&mut self, ui: &mut Ui, now: f64) {
+        let p = self.palette;
+        let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 26.0)
+            .on_hover_text("Play / pause (Space)");
+        if play.clicked() && !self.transport.playing {
+            self.toggle_play(now);
+        }
+        let stop =
+            widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0).on_hover_text("Stop (Space)");
+        if stop.clicked() && self.transport.playing {
+            self.toggle_play(now);
+        }
+        let rec = widgets::glyph_button(ui, &p, Glyph::Record, self.record.armed, 26.0)
+            .on_hover_text("Record arm: play MIDI notes into the pattern while playing (R)");
+        if rec.clicked() || plain_key(ui, Key::R) {
+            self.toggle_record();
+        }
+        let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
+            .on_hover_text("Metronome (M)");
+        if metro.clicked() || plain_key(ui, Key::M) {
+            self.metronome = !self.metronome;
+            self.send(EngineCommand::SetMetronome(self.metronome));
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut Ui, now: f64, beat: f64) {
         let p = self.palette;
         ui.horizontal(|ui| {
@@ -511,24 +572,7 @@ impl Shell {
             self.file_menu(ui);
             ui.add_space(8.0);
 
-            let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 26.0)
-                .on_hover_text("Play / pause (Space)");
-            if play.clicked() && !self.transport.playing {
-                self.toggle_play(now);
-            }
-            let stop = widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0)
-                .on_hover_text("Stop (Space)");
-            if stop.clicked() && self.transport.playing {
-                self.toggle_play(now);
-            }
-            widgets::glyph_button(ui, &p, Glyph::Record, false, 26.0)
-                .on_hover_text("Record arm (available with audio recording)");
-            let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
-                .on_hover_text("Metronome (M)");
-            if metro.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::M)) {
-                self.metronome = !self.metronome;
-                self.send(EngineCommand::SetMetronome(self.metronome));
-            }
+            self.transport_buttons(ui, now);
             self.mode_toggle(ui);
             ui.add_space(12.0);
 
@@ -592,6 +636,7 @@ impl Shell {
                     })
                     .response
                     .on_hover_text("Current pattern");
+                self.pattern_menu(ui);
                 if ui.button("+").on_hover_text("New pattern").clicked() {
                     let cmd = Command::new_pattern(&self.project);
                     if let Command::AddPattern { pattern, .. } = &cmd {
@@ -728,6 +773,8 @@ impl Shell {
 
     fn channel_rack(&mut self, ui: &mut Ui, beat: f64) {
         let p = self.palette;
+        ui.horizontal(|ui| self.steps_control(ui));
+        ui.add_space(4.0);
         let Some(pattern) = self.project.pattern(self.pattern).cloned() else {
             self.pattern = self.project.patterns[0].id;
             return;

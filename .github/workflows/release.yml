@@ -1,0 +1,158 @@
+name: Release
+
+# Builds installable packages for every OS. A pushed `v*` tag publishes them as a GitHub
+# release; a manual run only uploads them as workflow artifacts.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: package (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libfuse2 file
+      - name: Install toolchain (from rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ "${{ runner.os }}" = macOS ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-dev.${GITHUB_SHA::7}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build (Linux, Windows)
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked -p nomus-app
+      - name: Build (macOS universal)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked -p nomus-app --target aarch64-apple-darwin
+          cargo build --release --locked -p nomus-app --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create -output target/release/nomus \
+            target/aarch64-apple-darwin/release/nomus target/x86_64-apple-darwin/release/nomus
+
+      - name: Package (Linux tar.gz + AppImage)
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="nomus-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/nomus LICENSE README.md CHANGELOG.md packaging/linux/nomus.desktop "dist/$name/"
+          cp assets/brand/icons/hicolor/256x256/apps/nomus.png "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+          app=dist/Nomus.AppDir
+          mkdir -p "$app/usr/bin" "$app/usr/share/applications"
+          cp target/release/nomus "$app/usr/bin/"
+          cp packaging/linux/nomus.desktop "$app/usr/share/applications/"
+          cp packaging/linux/nomus.desktop "$app/"
+          mkdir -p "$app/usr/share/icons"
+          cp -r assets/brand/icons/hicolor "$app/usr/share/icons/"
+          cp assets/brand/icons/hicolor/256x256/apps/nomus.png "$app/nomus.png"
+          ln -s usr/bin/nomus "$app/AppRun"
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --no-appstream "$app" "dist/nomus-$VERSION-x86_64.AppImage"
+          rm -rf "$app" "dist/$name"
+
+      - name: Package (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $name = "nomus-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item target/release/nomus.exe, LICENSE, README.md, CHANGELOG.md "dist/$name/"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+          Remove-Item -Recurse "dist/$name"
+
+      - name: Package (macOS dmg)
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          app=dist/stage/Nomus.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/nomus "$app/Contents/MacOS/"
+          cp assets/brand/icons/nomus.icns "$app/Contents/Resources/nomus.icns"
+          sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          codesign --force --deep --sign - "$app"
+          ln -s /Applications dist/stage/Applications
+          cp LICENSE dist/stage/
+          hdiutil create -volname Nomus -srcfolder dist/stage -ov -format UDZO "dist/nomus-$VERSION-macos-universal.dmg"
+          rm -rf dist/stage
+
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi
+          done > "SHA256SUMS-${{ runner.os }}.txt"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nomus-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from CHANGELOG
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '
+            $0 ~ "^## \\[" v "\\]" {on=1; next}
+            on && /^## \[/ {exit}
+            on {print}
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Nomus $GITHUB_REF_NAME" --notes-file notes.md \
+            $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
