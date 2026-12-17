@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nomus
+GenericName=Music Production
+Comment=Order from noise. A fast, lightweight pattern-based music production tool.
+Exec=nomus %f
+Icon=nomus
+Terminal=false
+Categories=AudioVideo;Audio;Midi;Sequencer;
+Keywords=daw;music;beat;sequencer;

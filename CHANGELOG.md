@@ -36,6 +36,14 @@ All notable changes to this project are documented here. The format follows
   `Delete`), snap (off, 1/4 step, 1/2 step, step, beat), quantize (`Q`), a velocity lane
   and key audition. Notes play sample-accurately at 96 PPQ, loop with the pattern, and
   are stored in the project (format version 3; older files load unchanged).
+- Release workflow: tagged builds publish a Windows zip, a universal macOS dmg and a
+  Linux AppImage and tar.gz with SHA-256 checksums.
+- Record arm (`R`): while playing in pattern mode, MIDI keyboard notes are recorded into
+  the current pattern on the selected channel, looping as overdub; each take is one undo
+  step.
+- Single-key shortcuts (`M`, `L`, `R`) no longer fire while typing in a text field.
+- Pattern Edit menu: rename, colour, clone and delete the current pattern.
+- Step count control above the Channel Rack (drag or type, 1 to 256 steps).
 - Playlist: place pattern clips on 16 tracks (click), move between tracks and resize
   (drag), delete (right-click), audio clips from the browser, a loop region (drag the
   ruler, right-click to clear), zoom and bar/beat snap. `PAT`/`SONG` switch (`L`) picks

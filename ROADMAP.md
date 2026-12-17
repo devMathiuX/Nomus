@@ -13,18 +13,18 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] Theme ("Nomus Night", "Nomus Paper"), embedded fonts, animated logo mark
 - [x] Core model with invertible commands and unlimited undo/redo
 - [x] Versioned RON project format with validation and snapshot tests
-- [ ] Release workflow (msi/zip, dmg, AppImage/tar.gz)
+- [x] Release workflow (zip, dmg, AppImage/tar.gz); MSI installer tracked for v0.2
 
 ## v0.1 "First Beat"
 
-- [x] Channel Rack / step sequencer (grid, per-step velocity, swing, mute/solo, volume/pan); extendable step count UI pending
+- [x] Channel Rack / step sequencer (grid, per-step velocity, swing, mute/solo, volume/pan, extendable step count)
 - [x] Built-in instruments: sampler (one-shot), 2-osc subtractive synth, drum synth
-- [ ] Patterns: create, clone, rename, colour — create/clone/rename/colour in model; UI create done
+- [x] Patterns: create, clone, rename, colour, delete
 - [x] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [x] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll
 - [x] Mixer: inserts with volume, pan, mute/solo, peak meters, 4 FX slots, master
 - [x] Built-in effects: 3-band EQ, compressor, delay, reverb, master limiter
-- [ ] Transport: play/stop/record-arm, BPM, time signature, metronome — all but record-arm done (record-arm lands with audio recording)
+- [x] Transport: play/stop/record-arm (MIDI note recording), BPM, time signature, metronome
 - [x] Browser: sample files with preview
 - [x] Project: new/open/save/save-as, autosave, crash recovery
 - [x] Export: WAV 16/24/32-bit float stereo mixdown
