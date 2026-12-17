@@ -6,11 +6,13 @@
 mod click;
 mod drum;
 mod rng;
+mod sampler;
 mod synth;
 
 pub use click::Click;
 pub use drum::{DrumKind, DrumVoice};
 pub use rng::Noise;
+pub use sampler::{SampleData, SamplerVoice};
 pub use synth::{OscSettings, POLYPHONY, Synth, SynthSettings, Wave};
 
 /// Converts a MIDI note number to a frequency in Hz (A4 = 69 = 440 Hz).

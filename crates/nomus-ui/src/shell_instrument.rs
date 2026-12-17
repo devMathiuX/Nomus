@@ -1,5 +1,7 @@
 //! Adding channels and the per-channel instrument editor.
 
+use std::path::Path;
+
 use egui::{RichText, Ui, vec2};
 use nomus_core::{
     Channel, ChannelId, Command, DrumVoice, Instrument, Oscillator, SynthParams, Waveform,
@@ -18,6 +20,7 @@ enum Change {
 impl Shell {
     pub(super) fn add_channel_menu(&mut self, ui: &mut Ui) {
         let mut add = None;
+        let mut add_sample = None;
         ui.menu_button("+ Add channel", |ui| {
             let options: [(&str, Instrument); 4] = [
                 ("Kick", Instrument::Drum(DrumVoice::Kick)),
@@ -31,7 +34,22 @@ impl Shell {
                     ui.close();
                 }
             }
+            let selected = self.selected_sample().map(Path::to_path_buf);
+            if ui
+                .add_enabled(
+                    selected.is_some(),
+                    egui::Button::new("Sampler (selected file)"),
+                )
+                .on_disabled_hover_text("Select a sample in the browser first")
+                .clicked()
+            {
+                add_sample = selected;
+                ui.close();
+            }
         });
+        if let Some(path) = add_sample {
+            self.add_sampler_channel(&path);
+        }
         if let Some((name, instrument)) = add {
             let channel = Channel::new(ChannelId(self.project.next_id), name, instrument);
             let index = self.project.channels.len();
@@ -53,6 +71,15 @@ impl Shell {
         let p = self.palette;
         let mut open = true;
         let mut change = Change::None;
+        let selected = self.selected_sample().map(Path::to_path_buf);
+        let mut replace_sample = None;
+        let sample_info = match &channel.instrument {
+            Instrument::Sampler { path } => {
+                let resolved = self.resolve_sample_path(path);
+                self.sample(&resolved).map(|s| (s.seconds(), s.sample_rate))
+            }
+            _ => None,
+        };
         egui::Window::new(format!("{} — instrument", channel.name))
             .id(egui::Id::unique(("instrument", id.0)))
             .open(&mut open)
@@ -68,7 +95,29 @@ impl Shell {
                     );
                 }
                 Instrument::Sampler { ref path } => {
-                    ui.label(RichText::new(format!("Sampler: {path}")).color(p.text_muted));
+                    let name = Path::new(path)
+                        .file_name()
+                        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                    ui.label(RichText::new(name).color(p.text_primary).strong())
+                        .on_hover_text(path);
+                    match sample_info {
+                        Some((secs, rate)) => ui.label(
+                            RichText::new(format!("{secs:.2} s · {rate} Hz · one-shot"))
+                                .color(p.text_muted),
+                        ),
+                        None => ui
+                            .label(RichText::new("File missing or unreadable").color(p.state_warn)),
+                    };
+                    let can_replace = selected.is_some();
+                    if ui
+                        .add_enabled(
+                            can_replace,
+                            egui::Button::new("Use file selected in browser"),
+                        )
+                        .clicked()
+                    {
+                        replace_sample.clone_from(&selected);
+                    }
                 }
             });
         let set = |params| Command::SetInstrument {
@@ -85,6 +134,14 @@ impl Shell {
                 self.edit(set(to));
             }
             Change::None => {}
+        }
+        if let Some(file) = replace_sample {
+            self.edit(Command::SetInstrument {
+                channel: id,
+                instrument: Instrument::Sampler {
+                    path: file.to_string_lossy().into_owned(),
+                },
+            });
         }
         if !open {
             self.editing = None;

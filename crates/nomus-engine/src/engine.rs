@@ -1,6 +1,8 @@
 //! The audio-thread engine and its UI-side handle.
 
-use nomus_dsp::{Click, DrumVoice, Synth};
+use std::sync::Arc;
+
+use nomus_dsp::{Click, DrumVoice, SampleData, SamplerVoice, Synth};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::plan::{MAX_CHANNELS, PlanVoice, RenderPlan};
@@ -23,6 +25,12 @@ pub enum EngineCommand {
         /// Velocity `0.0..=1.0`.
         velocity: f32,
     },
+    /// Play a sample on the dedicated preview voice (browser preview), or stop it with
+    /// `None`.
+    ///
+    /// The sender must keep its own reference to the sample alive (the UI sample cache
+    /// does) so the audio thread never drops the last one.
+    Preview(Option<Arc<SampleData>>),
 }
 
 /// Messages from the audio thread to the UI thread, sent once per block.
@@ -58,6 +66,7 @@ const MASTER_GAIN: f32 = 0.7;
 enum Voice {
     Drum(DrumVoice),
     Synth(Synth),
+    Sampler(SamplerVoice),
     Silent,
 }
 
@@ -66,11 +75,18 @@ const STEP_NOTE: u8 = 72;
 
 impl Voice {
     #[inline]
-    fn next_sample(&mut self) -> f32 {
+    fn next_frame(&mut self) -> (f32, f32) {
         match self {
-            Self::Drum(d) => d.next_sample(),
-            Self::Synth(s) => s.next_sample(),
-            Self::Silent => 0.0,
+            Self::Drum(d) => {
+                let s = d.next_sample();
+                (s, s)
+            }
+            Self::Synth(s) => {
+                let s = s.next_sample();
+                (s, s)
+            }
+            Self::Sampler(s) => s.next_frame(),
+            Self::Silent => (0.0, 0.0),
         }
     }
 
@@ -79,27 +95,33 @@ impl Voice {
         match self {
             Self::Drum(d) => d.trigger(velocity),
             Self::Synth(s) => s.note_on(STEP_NOTE, velocity, Some(gate)),
+            Self::Sampler(s) => s.trigger(velocity),
             Self::Silent => {}
         }
     }
 
-    /// Reconfigures this slot for `want` without allocating.
-    fn match_kind(&mut self, want: PlanVoice, sample_rate: f32) {
+    /// Reconfigures this slot for `want` without allocating (cloning an `Arc` only bumps
+    /// a reference count).
+    fn match_kind(&mut self, want: &PlanVoice, sample_rate: f32) {
         match (&mut *self, want) {
-            (Self::Drum(d), PlanVoice::Drum(k)) => {
+            (Self::Drum(d), &PlanVoice::Drum(k)) => {
                 if d.kind() != k {
                     *d = DrumVoice::new(k, sample_rate);
                 }
             }
             (Self::Synth(s), PlanVoice::Synth(settings)) => {
-                if *s.settings() != settings {
-                    s.set_settings(settings);
+                if s.settings() != settings {
+                    s.set_settings(*settings);
                 }
             }
+            (Self::Sampler(s), PlanVoice::Sampler(sample)) => s.set_sample(sample.clone()),
             (Self::Silent, PlanVoice::Silent) => {}
-            (_, PlanVoice::Drum(k)) => *self = Self::Drum(DrumVoice::new(k, sample_rate)),
+            (_, &PlanVoice::Drum(k)) => *self = Self::Drum(DrumVoice::new(k, sample_rate)),
             (_, PlanVoice::Synth(settings)) => {
-                *self = Self::Synth(Synth::new(sample_rate, settings));
+                *self = Self::Synth(Synth::new(sample_rate, *settings));
+            }
+            (_, PlanVoice::Sampler(sample)) => {
+                *self = Self::Sampler(SamplerVoice::new(sample.clone()));
             }
             (_, PlanVoice::Silent) => *self = Self::Silent,
         }
@@ -114,6 +136,8 @@ pub struct Engine {
     voices: Vec<Voice>,
     metronome: bool,
     click: Click,
+    /// Browser preview voice, mixed straight to the master.
+    preview: SamplerVoice,
     /// Length of one sixteenth-note step at the current tempo, in samples.
     samples_per_step: u32,
     playing: bool,
@@ -183,6 +207,7 @@ impl Engine {
             voices,
             metronome: false,
             click: Click::new(sample_rate),
+            preview: SamplerVoice::default(),
             samples_per_step: (sample_rate * 0.125) as u32,
             playing: false,
             position: 0.0,
@@ -228,12 +253,20 @@ impl Engine {
                         std::mem::forget(old);
                     }
                     for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
-                        voice.match_kind(ch.voice, self.sample_rate);
+                        voice.match_kind(&ch.voice, self.sample_rate);
                     }
                 }
                 EngineCommand::Audition { channel, velocity } => {
                     if let Some(v) = self.voices.get_mut(channel) {
                         v.trigger(velocity, self.samples_per_step);
+                    }
+                }
+                EngineCommand::Preview(sample) => {
+                    let play = sample.is_some();
+                    self.preview.stop();
+                    self.preview.set_sample(sample);
+                    if play {
+                        self.preview.trigger(1.0);
                     }
                 }
             }
@@ -283,13 +316,14 @@ impl Engine {
             let mut l = 0.0;
             let mut r = 0.0;
             for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
-                let s = voice.next_sample();
-                l += s * ch.gain_l;
-                r += s * ch.gain_r;
+                let (vl, vr) = voice.next_frame();
+                l += vl * ch.gain_l;
+                r += vr * ch.gain_r;
             }
             let c = self.click.next_sample();
-            l = (l + c) * MASTER_GAIN;
-            r = (r + c) * MASTER_GAIN;
+            let (pl, pr) = self.preview.next_frame();
+            l = (l + c + pl) * MASTER_GAIN;
+            r = (r + c + pr) * MASTER_GAIN;
             peak_l = peak_l.max(l.abs());
             peak_r = peak_r.max(r.abs());
             left[i] = l;

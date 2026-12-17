@@ -12,6 +12,7 @@ authors.workspace = true
 nomus-core.workspace = true
 nomus-engine.workspace = true
 egui.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

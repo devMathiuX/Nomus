@@ -27,6 +27,11 @@ mod instrument;
 #[path = "shell_file.rs"]
 mod file;
 
+#[path = "shell_browser.rs"]
+mod browser;
+
+pub use browser::SampleBackend;
+
 /// Routes a knob gesture: previews go straight to the model, commits go through history.
 fn knob_edit(
     edit: KnobEdit,
@@ -196,6 +201,7 @@ pub struct Shell {
     files: file::FileState,
     /// Channel whose instrument editor window is open.
     editing: Option<nomus_core::ChannelId>,
+    browser: browser::BrowserState,
 }
 
 impl Shell {
@@ -228,6 +234,7 @@ impl Shell {
             dsp_load: 0.0,
             files: file::FileState::default(),
             editing: None,
+            browser: browser::BrowserState::default(),
         }
     }
 
@@ -252,7 +259,10 @@ impl Shell {
         {
             return;
         }
-        let plan = RenderPlan::compile(&self.project, self.pattern);
+        let samples = self.sample_lookup();
+        let plan = RenderPlan::compile_with(&self.project, self.pattern, &|path| {
+            samples.get(path).cloned()
+        });
         self.send(EngineCommand::SetPlan(Box::new(plan)));
         self.plan_dirty = false;
         self.sent_revision = revision;
@@ -598,7 +608,7 @@ impl Shell {
         let p = self.palette;
         ui.label(RichText::new("BROWSER").size(11.0).color(p.text_muted));
         ui.add_space(4.0);
-        ui.label(RichText::new("Sample browser arrives with the sampler.").color(p.text_muted));
+        self.sample_browser(ui);
         ui.add_space(12.0);
         ui.checkbox(&mut self.reduce_motion, "Reduce motion");
         let mut light = !self.palette.dark;

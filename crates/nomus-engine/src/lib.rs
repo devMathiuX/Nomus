@@ -16,4 +16,5 @@ mod plan;
 
 pub use denormal::DenormalGuard;
 pub use engine::{Engine, EngineCommand, EngineEvent, EngineHandle, render_offline};
+pub use nomus_dsp::SampleData;
 pub use plan::{MAX_CHANNELS, PlanChannel, PlanVoice, RenderPlan};
