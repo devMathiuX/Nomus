@@ -3,7 +3,7 @@ source: crates/nomus-project/tests/format.rs
 expression: to_string(&demo()).unwrap()
 ---
 (
-  format_version: 3,
+  format_version: 4,
   project: (
     name: "Snapshot",
     bpm: 120.0,
@@ -202,6 +202,17 @@ expression: to_string(&demo()).unwrap()
         ],
       ),
     ],
+    playlist: (
+      clips: [
+        (
+          track: 0,
+          start: 0,
+          length: 32,
+          source: Pattern((0)),
+        ),
+      ],
+      loop_region: None,
+    ),
     next_id: 4,
   ),
 )

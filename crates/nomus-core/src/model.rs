@@ -279,6 +279,60 @@ pub fn normalize_notes(notes: &mut Vec<Note>) {
     notes.dedup_by_key(|n| (n.start, n.key));
 }
 
+/// Number of Playlist tracks.
+pub const PLAYLIST_TRACKS: u16 = 16;
+
+/// What a Playlist clip plays.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClipSource {
+    /// A pattern, looped to fill the clip.
+    Pattern(PatternId),
+    /// An audio file, played once from the clip start.
+    Audio {
+        /// Path of the audio file (relative to the project when possible).
+        path: String,
+    },
+}
+
+/// A clip on the Playlist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Clip {
+    /// Track index, `0..PLAYLIST_TRACKS`.
+    pub track: u16,
+    /// Start, in steps from the song start.
+    pub start: u32,
+    /// Length in steps (at least 1).
+    pub length: u32,
+    /// What the clip plays.
+    pub source: ClipSource,
+}
+
+impl Clip {
+    /// First step after the clip.
+    pub fn end(&self) -> u32 {
+        self.start.saturating_add(self.length)
+    }
+}
+
+/// The song arrangement.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Playlist {
+    /// Clips, sorted by `(track, start)`.
+    pub clips: Vec<Clip>,
+    /// Loop region `(start, end)` in steps, `start < end`; `None` plays the whole song.
+    pub loop_region: Option<(u32, u32)>,
+}
+
+/// Sorts clips canonically and clamps their fields to valid ranges.
+pub fn normalize_clips(clips: &mut Vec<Clip>) {
+    for c in clips.iter_mut() {
+        c.length = c.length.max(1);
+        c.track = c.track.min(PLAYLIST_TRACKS - 1);
+    }
+    clips.sort_by_key(|a| (a.track, a.start, a.length));
+    clips.dedup();
+}
+
 /// A pattern: a reusable block of steps for any number of channels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pattern {
@@ -346,6 +400,9 @@ pub struct Project {
     pub channels: Vec<Channel>,
     /// Patterns, in display order.
     pub patterns: Vec<Pattern>,
+    /// Song arrangement.
+    #[serde(default)]
+    pub playlist: Playlist,
     /// Next id handed out for a new channel or pattern.
     pub next_id: u32,
 }
@@ -366,6 +423,7 @@ impl Project {
             swing: 0.0,
             channels: Vec::new(),
             patterns: vec![Pattern::new(PatternId(0), "Pattern 1")],
+            playlist: Playlist::default(),
             next_id: 1,
         }
     }
@@ -383,6 +441,24 @@ impl Project {
                 .push(Channel::new(id, name, Instrument::Drum(voice)));
         }
         p
+    }
+
+    /// Song length in steps: the end of the last clip whose source exists, rounded up to
+    /// a whole bar (at least one bar).
+    pub fn song_length(&self) -> u32 {
+        let bar = u32::from(self.time_signature.numerator.max(1)) * 4;
+        let end = self
+            .playlist
+            .clips
+            .iter()
+            .filter(|c| match &c.source {
+                ClipSource::Pattern(id) => self.pattern(*id).is_some(),
+                ClipSource::Audio { .. } => true,
+            })
+            .map(Clip::end)
+            .max()
+            .unwrap_or(0);
+        end.div_ceil(bar).max(1) * bar
     }
 
     /// Reserves a fresh channel id.

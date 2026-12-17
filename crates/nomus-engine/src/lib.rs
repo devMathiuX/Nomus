@@ -20,4 +20,4 @@ pub use engine::{
     render_offline_steps,
 };
 pub use nomus_dsp::SampleData;
-pub use plan::{MAX_CHANNELS, PlanChannel, PlanNote, PlanVoice, RenderPlan};
+pub use plan::{MAX_CHANNELS, MAX_SONG_STEPS, PlanChannel, PlanNote, PlanVoice, RenderPlan};

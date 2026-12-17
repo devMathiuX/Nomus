@@ -20,7 +20,8 @@ pub const EXTENSION: &str = "nomus";
 /// * 1: initial format.
 /// * 2: `Instrument::Synth` carries `SynthParams` (`Synth` becomes `Synth((...))`).
 /// * 3: patterns carry piano-roll `notes` (absent in older files, which read as empty).
-pub const FORMAT_VERSION: u32 = 3;
+/// * 4: the project carries a `playlist` (absent in older files, which read as empty).
+pub const FORMAT_VERSION: u32 = 4;
 
 /// Upper bound on the size of a project file we are willing to parse (64 MiB).
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -140,8 +141,9 @@ pub fn migrate(version: u32, text: &str) -> Result<String, ProjectError> {
     while version < FORMAT_VERSION {
         text = match version {
             1 => v1_to_v2(&text),
-            // `Pattern::notes` defaults to empty, so v2 text parses unchanged.
-            2 => text,
+            // v2 -> v3 added `Pattern::notes`, v3 -> v4 added `Project::playlist`; both
+            // default to empty, so the text parses unchanged.
+            2 | 3 => text,
             _ => unreachable!("every version below FORMAT_VERSION has a step"),
         };
         version += 1;
@@ -250,6 +252,17 @@ fn validate(mut p: Project) -> Result<Project, ProjectError> {
             nomus_core::normalize_notes(&mut row.notes);
         }
         pat.notes.retain(|r| !r.notes.is_empty());
+    }
+    let pattern_ids: Vec<_> = p.patterns.iter().map(|x| x.id).collect();
+    p.playlist.clips.retain(|c| match &c.source {
+        nomus_core::ClipSource::Pattern(id) => pattern_ids.contains(id),
+        nomus_core::ClipSource::Audio { .. } => true,
+    });
+    nomus_core::normalize_clips(&mut p.playlist.clips);
+    if let Some((a, b)) = p.playlist.loop_region
+        && a >= b
+    {
+        p.playlist.loop_region = None;
     }
     Ok(p)
 }

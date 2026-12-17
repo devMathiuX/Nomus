@@ -92,10 +92,10 @@ impl Shell {
         loaded
     }
 
-    /// Loads every sampler channel's file into the cache, then returns a lookup for
+    /// Loads every sampler channel's and audio clip's file into the cache, then returns a lookup for
     /// [`nomus_engine::RenderPlan::compile_with`].
     pub(super) fn sample_lookup(&mut self) -> HashMap<String, Arc<SampleData>> {
-        let paths: Vec<String> = self
+        let mut paths: Vec<String> = self
             .project
             .channels
             .iter()
@@ -104,6 +104,18 @@ impl Shell {
                 _ => None,
             })
             .collect();
+        paths.extend(
+            self.project
+                .playlist
+                .clips
+                .iter()
+                .filter_map(|c| match &c.source {
+                    nomus_core::ClipSource::Audio { path } => Some(path.clone()),
+                    nomus_core::ClipSource::Pattern(_) => None,
+                }),
+        );
+        paths.sort_unstable();
+        paths.dedup();
         let mut out = HashMap::new();
         for path in paths {
             let resolved = self.resolve_sample_path(&path);

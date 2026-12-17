@@ -1,8 +1,8 @@
 //! Every command must be exactly reversible.
 
 use nomus_core::{
-    Channel, ChannelId, Color, Command, CoreError, DrumVoice, History, Instrument, Note, PatternId,
-    Project, Step, SynthParams, TimeSignature,
+    Channel, ChannelId, Clip, ClipSource, Color, Command, CoreError, DrumVoice, History,
+    Instrument, Note, PatternId, Project, Step, SynthParams, TimeSignature,
 };
 use proptest::prelude::*;
 
@@ -28,6 +28,8 @@ enum Op {
     Solo(usize, bool),
     Synth(usize, f32, f32),
     Notes(usize, usize, Vec<(u32, u32, u8, u8)>),
+    Clips(Vec<(u16, u32, u32, usize)>),
+    Loop(u32, u32),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -58,6 +60,9 @@ fn op() -> impl Strategy<Value = Op> {
             prop::collection::vec((0u32..800, 0u32..200, any::<u8>(), any::<u8>()), 0..6)
         )
             .prop_map(|(a, b, n)| Op::Notes(a, b, n)),
+        prop::collection::vec((0u16..20, 0u32..500, 0u32..100, 0usize..8), 0..6)
+            .prop_map(Op::Clips),
+        (0u32..100, 0u32..100).prop_map(|(a, b)| Op::Loop(a, b)),
     ]
 }
 
@@ -75,6 +80,7 @@ fn cid(p: &Project, i: usize) -> ChannelId {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one arm per operation
 fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
     Ok(match op {
         Op::Bpm(b) => Command::SetBpm(b),
@@ -134,6 +140,24 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
                 })
                 .collect(),
         },
+        Op::Clips(clips) => Command::SetClips(
+            clips
+                .into_iter()
+                .map(|(track, start, length, a)| Clip {
+                    track,
+                    start,
+                    length,
+                    source: if a == 7 {
+                        ClipSource::Audio {
+                            path: "a.wav".into(),
+                        }
+                    } else {
+                        ClipSource::Pattern(pid(p, a))
+                    },
+                })
+                .collect(),
+        ),
+        Op::Loop(a, b) => Command::SetLoopRegion((a != b).then_some((a, b))),
         Op::RemoveChannel(a) => Command::RemoveChannel {
             channel: cid(p, a),
             next_id: None,

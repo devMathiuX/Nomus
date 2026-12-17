@@ -36,8 +36,12 @@ All notable changes to this project are documented here. The format follows
   `Delete`), snap (off, 1/4 step, 1/2 step, step, beat), quantize (`Q`), a velocity lane
   and key audition. Notes play sample-accurately at 96 PPQ, loop with the pattern, and
   are stored in the project (format version 3; older files load unchanged).
+- Playlist: place pattern clips on 16 tracks (click), move between tracks and resize
+  (drag), delete (right-click), audio clips from the browser, a loop region (drag the
+  ruler, right-click to clear), zoom and bar/beat snap. `PAT`/`SONG` switch (`L`) picks
+  what the transport plays; the song compiles to one flat render plan (format version 4).
 - WAV export (`Ctrl/Cmd+R`): 16-bit (TPDF-dithered), 24-bit or 32-bit float stereo
-  mixdown of the current pattern with a release tail, rendered by the live engine code.
+  mixdown of the song (or current pattern) with a release tail, rendered by the live engine code.
 - Swing knob, time-signature selector and metronome (`M`) with bar accent.
 - Tempo drags are one undo step per gesture.
 - Two-oscillator subtractive synth: 8 voices, PolyBLEP saw/square, triangle, sine,
