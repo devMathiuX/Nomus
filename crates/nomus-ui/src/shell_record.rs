@@ -1,9 +1,18 @@
-//! MIDI recording: with record armed and the transport playing in pattern mode, notes
-//! played on the MIDI keyboard are written into the current pattern on the selected
-//! channel. The take loops with the pattern (overdub) and becomes one undo step when
-//! recording ends.
+//! Recording. With record armed:
+//!
+//! - in pattern mode, notes played on the MIDI keyboard are written into the current
+//!   pattern on the selected channel. The take loops with the pattern (overdub) and
+//!   becomes one undo step when recording ends;
+//! - in song mode, the audio input is recorded while the transport runs, and the take is
+//!   placed as an audio clip where playback started. The app does the device and file
+//!   work ([`RecordRequest`]); the shell only decides when and where.
 
-use nomus_core::{ChannelId, Command, Note, PatternId, TICKS_PER_STEP, normalize_notes};
+use std::path::Path;
+
+use nomus_core::{
+    ChannelId, Clip, ClipSource, Command, Note, PLAYLIST_TRACKS, PatternId, TICKS_PER_STEP,
+    normalize_notes,
+};
 
 use super::Shell;
 
@@ -26,10 +35,22 @@ struct Take {
     recorded: Vec<Note>,
 }
 
+/// What the app should do with the audio input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordRequest {
+    /// Open the input and start writing a take.
+    Start,
+    /// Stop the take; pass it to [`Shell::add_recorded_clip`].
+    Stop,
+}
+
 #[derive(Debug)]
 pub(super) struct RecordState {
     /// Record arm.
     pub armed: bool,
+    /// Song step where the running audio take started.
+    audio_start: Option<u32>,
+    request: Option<RecordRequest>,
     /// Keys held down: start tick and velocity.
     held: [Option<(u32, u8)>; 128],
     /// Last pattern-local tick seen, used to close notes still held when the take ends.
@@ -41,6 +62,8 @@ impl Default for RecordState {
     fn default() -> Self {
         Self {
             armed: false,
+            audio_start: None,
+            request: None,
             held: [None; 128],
             last_tick: 0,
             take: None,
@@ -178,12 +201,82 @@ impl Shell {
         });
     }
 
-    /// Toggles record arm; disarming ends the current take.
+    /// Toggles record arm; disarming ends the current takes.
     pub(super) fn toggle_record(&mut self) {
         self.record.armed = !self.record.armed;
         if !self.record.armed {
             self.commit_take();
+            self.stop_audio_take();
         }
+    }
+
+    /// Called when the transport starts: begins an audio take in song mode.
+    pub(super) fn transport_started(&mut self) {
+        if self.record.armed && self.song_mode && self.record.audio_start.is_none() {
+            let start = self
+                .project
+                .playlist
+                .loop_region
+                .map_or(0, |(from, _)| from);
+            self.record.audio_start = Some(start);
+            self.record.request = Some(RecordRequest::Start);
+        }
+    }
+
+    /// Called when the transport stops.
+    pub(super) fn transport_stopped(&mut self) {
+        self.commit_take();
+        self.stop_audio_take();
+    }
+
+    fn stop_audio_take(&mut self) {
+        if self.record.audio_start.is_some() {
+            self.record.request = Some(RecordRequest::Stop);
+        }
+    }
+
+    /// Whether an audio take is running.
+    pub fn is_recording_audio(&self) -> bool {
+        self.record.audio_start.is_some()
+    }
+
+    /// The next audio-input action for the app, if any.
+    pub fn take_record_request(&mut self) -> Option<RecordRequest> {
+        self.record.request.take()
+    }
+
+    /// Places a finished audio take (`seconds` long) as a clip where its recording
+    /// started, on the first playlist track that is free there. One undo step.
+    pub fn add_recorded_clip(&mut self, path: &Path, seconds: f64) {
+        let Some(start) = self.record.audio_start.take() else {
+            return;
+        };
+        let steps_per_second = f64::from(self.project.bpm) / 60.0 * 4.0;
+        let length = ((seconds * steps_per_second).ceil() as u32).max(1);
+        let end = start + length;
+        let clips = &self.project.playlist.clips;
+        let track = (0..PLAYLIST_TRACKS)
+            .find(|t| {
+                !clips
+                    .iter()
+                    .any(|c| c.track == *t && c.start < end && c.end() > start)
+            })
+            .unwrap_or(PLAYLIST_TRACKS - 1);
+        let mut out = clips.clone();
+        out.push(Clip {
+            track,
+            start,
+            length,
+            source: ClipSource::Audio {
+                path: path.to_string_lossy().into_owned(),
+            },
+        });
+        self.edit(Command::SetClips(out));
+    }
+
+    /// Forgets a running audio take that could not be recorded.
+    pub fn cancel_audio_take(&mut self) {
+        self.record.audio_start = None;
     }
 }
 
@@ -236,6 +329,38 @@ mod tests {
         );
         shell.history.undo(&mut shell.project);
         assert!(notes(&shell).is_empty(), "one undo removes the whole take");
+    }
+
+    #[test]
+    fn audio_takes_start_in_song_mode_and_land_on_a_free_track() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        // Pattern mode: no audio take.
+        shell.toggle_record();
+        shell.transport_started();
+        assert_eq!(shell.take_record_request(), None);
+        shell.transport_stopped();
+
+        shell.song_mode = true;
+        let pattern = shell.project.patterns[0].id;
+        shell.edit(Command::SetClips(vec![Clip {
+            track: 0,
+            start: 0,
+            length: 16,
+            source: ClipSource::Pattern(pattern),
+        }]));
+        shell.transport_started();
+        assert_eq!(shell.take_record_request(), Some(RecordRequest::Start));
+        assert!(shell.is_recording_audio());
+        shell.transport_stopped();
+        assert_eq!(shell.take_record_request(), Some(RecordRequest::Stop));
+        // 2 s at 120 BPM = 16 steps; track 0 is taken there, so it lands on track 1.
+        shell.add_recorded_clip(Path::new("/tmp/take.wav"), 2.0);
+        assert!(!shell.is_recording_audio());
+        let clip = shell.project.playlist.clips.last().unwrap().clone();
+        assert_eq!((clip.track, clip.start, clip.length), (1, 0, 16));
+        shell.history.undo(&mut shell.project);
+        assert_eq!(shell.project.playlist.clips.len(), 1);
     }
 
     #[test]

@@ -55,7 +55,7 @@ Regenerate brand assets (SVG logos, app icons) with `cargo xtask brand`.
 | Undo / redo | `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z` (or `Ctrl+Y`) |
 | New / open / save / save as | `Ctrl/Cmd+N` / `+O` / `+S` / `+Shift+S` |
 | Metronome | `M` |
-| Record arm (MIDI) | `R` |
+| Record arm (MIDI in pattern mode, audio in song mode) | `R` |
 | Step velocity | right-drag a lit step |
 | Export audio (WAV, FLAC) | `Ctrl/Cmd+R` |
 | Toggle browser | `Ctrl/Cmd+B` |
