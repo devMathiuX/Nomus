@@ -28,11 +28,11 @@
 |---|---|---|
 | `nomus-core` | Pure data model (project, channels, patterns, steps), `Command` with exact inverses, `History` | serde, thiserror |
 | `nomus-project` | RON serialization with `format_version`, migrations, validation of untrusted files | core |
-| `nomus-engine` | Real-time graph, transport, scheduler, mixer DSP, metering | core, dsp |
+| `nomus-engine` | Real-time transport, scheduler, mixing, metering; render plan; offline render (ADR 0005) | core, dsp |
 | `nomus-dsp` | Built-in instruments and effects, DSP primitives; allocation-free after construction | — |
 | `nomus-plugins` | CLAP hosting via `clack` (v0.2) | engine |
-| `nomus-io` | Audio/MIDI devices (cpal, midir), decode (symphonia), encode (hound), offline render | engine |
-| `nomus-ui` | Theme, brand mark, widgets, panels (egui) | core |
+| `nomus-io` | Audio output stream (cpal) today; MIDI (midir), decode (symphonia), encode (hound) next | engine |
+| `nomus-ui` | Theme, brand mark, widgets, panels (egui); compiles render plans and talks to the engine through its queue handle | core, engine |
 | `nomus-app` | The `nomus` binary: wiring, settings, windowing (eframe + wgpu) | all |
 | `xtask` | Build tasks: brand assets, packaging, benchmark comparison | — |
 

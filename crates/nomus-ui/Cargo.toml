@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 nomus-core.workspace = true
+nomus-engine.workspace = true
 egui.workspace = true
 
 [lints]

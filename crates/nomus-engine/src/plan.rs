@@ -1,0 +1,115 @@
+//! The immutable render plan compiled from the project model.
+
+use nomus_core::{Instrument, PatternId, Project};
+use nomus_dsp::DrumKind;
+
+/// Maximum number of channels the engine renders (voices are preallocated for this many).
+pub const MAX_CHANNELS: usize = 128;
+
+/// What sound source a plan channel uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanVoice {
+    /// Built-in drum synth.
+    Drum(DrumKind),
+    /// Built-in subtractive synth (plays C4 from the step sequencer).
+    Synth,
+    /// Not yet supported by the engine (e.g. sampler before it lands): silent.
+    Silent,
+}
+
+/// One channel, ready to render.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanChannel {
+    /// Sound source.
+    pub voice: PlanVoice,
+    /// Left gain (volume × pan law, zero when muted or not soloed).
+    pub gain_l: f32,
+    /// Right gain.
+    pub gain_r: f32,
+    /// Per-step velocity, `0.0` for off steps; length = plan `length`.
+    pub steps: Vec<f32>,
+}
+
+/// Everything the audio thread needs, precomputed off-thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderPlan {
+    /// Tempo in BPM.
+    pub bpm: f32,
+    /// Swing `0.0..=1.0`: odd sixteenths are delayed by up to half a step.
+    pub swing: f32,
+    /// Pattern length in steps.
+    pub length: u16,
+    /// Channels in rack order (at most [`MAX_CHANNELS`]).
+    pub channels: Vec<PlanChannel>,
+}
+
+impl Default for RenderPlan {
+    fn default() -> Self {
+        Self {
+            bpm: 120.0,
+            swing: 0.0,
+            length: 16,
+            channels: Vec::new(),
+        }
+    }
+}
+
+impl RenderPlan {
+    /// Compiles `pattern` of `project` into a plan. Unknown patterns give an empty plan.
+    pub fn compile(project: &Project, pattern: PatternId) -> Self {
+        let Some(pat) = project.pattern(pattern) else {
+            return Self {
+                bpm: project.bpm,
+                swing: project.swing,
+                ..Self::default()
+            };
+        };
+        let channels = project
+            .channels
+            .iter()
+            .take(MAX_CHANNELS)
+            .map(|ch| {
+                let voice = match &ch.instrument {
+                    Instrument::Drum(nomus_core::DrumVoice::Kick) => {
+                        PlanVoice::Drum(DrumKind::Kick)
+                    }
+                    Instrument::Drum(nomus_core::DrumVoice::Snare) => {
+                        PlanVoice::Drum(DrumKind::Snare)
+                    }
+                    Instrument::Drum(nomus_core::DrumVoice::Hat) => PlanVoice::Drum(DrumKind::Hat),
+                    Instrument::Synth => PlanVoice::Synth,
+                    Instrument::Sampler { .. } => PlanVoice::Silent,
+                };
+                let gain = if project.is_audible(ch) {
+                    ch.volume
+                } else {
+                    0.0
+                };
+                // Constant-power pan law.
+                let angle = (ch.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+                let steps = (0..pat.length)
+                    .map(|i| {
+                        let s = pat.step(ch.id, i);
+                        if s.on {
+                            f32::from(s.velocity) / 127.0
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                PlanChannel {
+                    voice,
+                    gain_l: gain * angle.cos() * std::f32::consts::SQRT_2,
+                    gain_r: gain * angle.sin() * std::f32::consts::SQRT_2,
+                    steps,
+                }
+            })
+            .collect();
+        Self {
+            bpm: project.bpm,
+            swing: project.swing,
+            length: pat.length,
+            channels,
+        }
+    }
+}

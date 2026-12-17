@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 nomus-core.workspace = true
 nomus-ui.workspace = true
+nomus-io.workspace = true
 eframe.workspace = true
 egui.workspace = true
 anyhow.workspace = true

@@ -17,3 +17,9 @@ All notable changes to this project are documented here. The format follows
 - Main window: top bar with transport, BPM and time display; browser panel; Channel Rack
   step grid with mute/solo, volume and pan knobs.
 - CI on Linux, Windows and macOS with a binary size budget and cargo-deny license policy.
+- Real-time audio engine: immutable render plans swapped lock-free, sample-accurate step
+  scheduling with swing, constant-power pan, master peak metering, FTZ/DAZ, offline render.
+- Built-in drum synth (kick, snare, hat) and a minimal two-oscillator synth voice.
+- Audio output through the default device; the Channel Rack now plays, steps audition
+  when clicked, and the top bar shows DSP load and a master peak meter.
+- Criterion benchmark of the engine process loop, compared against `main` in CI.

@@ -4,14 +4,20 @@
 
 use anyhow::Result;
 use nomus_core::{Command, Project};
+use nomus_io::AudioOutput;
 use nomus_ui::Shell;
 
 struct NomusApp {
     shell: Shell,
+    /// Keeps the audio stream alive; `None` when no output device is available.
+    audio: Option<AudioOutput>,
 }
 
 impl eframe::App for NomusApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(audio) = &self.audio {
+            self.shell.set_dsp_load(audio.load());
+        }
         self.shell.ui(ui);
     }
 }
@@ -63,9 +69,15 @@ fn main() -> Result<()> {
         "Nomus",
         options,
         Box::new(|cc| {
-            Ok(Box::new(NomusApp {
-                shell: Shell::new(&cc.egui_ctx, demo_project()),
-            }))
+            let (audio, engine) = match AudioOutput::start() {
+                Ok((audio, handle)) => (Some(audio), Some(handle)),
+                Err(e) => {
+                    tracing::warn!("audio disabled: {e}");
+                    (None, None)
+                }
+            };
+            let shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
+            Ok(Box::new(NomusApp { shell, audio }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("failed to start the window: {e}"))

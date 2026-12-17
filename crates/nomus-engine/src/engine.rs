@@ -1,0 +1,295 @@
+//! The audio-thread engine and its UI-side handle.
+
+use nomus_dsp::{DrumVoice, SynthVoice};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::plan::{MAX_CHANNELS, PlanVoice, RenderPlan};
+
+/// Messages from the UI thread to the audio thread.
+#[derive(Debug)]
+pub enum EngineCommand {
+    /// Start playback from the beginning of the pattern.
+    Play,
+    /// Stop playback (voices ring out).
+    Stop,
+    /// Swap in a new render plan; the old one is sent back for deallocation.
+    SetPlan(Box<RenderPlan>),
+    /// Audition one channel immediately (e.g. when a step is clicked).
+    Audition {
+        /// Channel index in the plan.
+        channel: usize,
+        /// Velocity `0.0..=1.0`.
+        velocity: f32,
+    },
+}
+
+/// Messages from the audio thread to the UI thread, sent once per block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EngineEvent {
+    /// Transport position.
+    Position {
+        /// Whether the transport is running.
+        playing: bool,
+        /// Position in sixteenth-note steps since play started.
+        steps: f64,
+    },
+    /// Peak levels of the master output in this block.
+    Meter {
+        /// Left peak (linear).
+        left: f32,
+        /// Right peak (linear).
+        right: f32,
+    },
+}
+
+const COMMAND_CAPACITY: usize = 256;
+const EVENT_CAPACITY: usize = 1024;
+const GARBAGE_CAPACITY: usize = 64;
+const MASTER_GAIN: f32 = 0.7;
+
+/// A preallocated voice slot.
+#[derive(Debug, Clone)]
+enum Voice {
+    Drum(DrumVoice),
+    Synth(SynthVoice),
+    Silent,
+}
+
+impl Voice {
+    #[inline]
+    fn next_sample(&mut self) -> f32 {
+        match self {
+            Self::Drum(d) => d.next_sample(),
+            Self::Synth(s) => s.next_sample(),
+            Self::Silent => 0.0,
+        }
+    }
+
+    #[inline]
+    fn trigger(&mut self, velocity: f32) {
+        match self {
+            Self::Drum(d) => d.trigger(velocity),
+            Self::Synth(s) => s.trigger(60.0, velocity),
+            Self::Silent => {}
+        }
+    }
+
+    /// Reconfigures this slot for `want` without allocating.
+    fn match_kind(&mut self, want: PlanVoice, sample_rate: f32) {
+        match (&mut *self, want) {
+            (Self::Drum(d), PlanVoice::Drum(k)) => {
+                if d.kind() != k {
+                    *d = DrumVoice::new(k, sample_rate);
+                }
+            }
+            (Self::Synth(_), PlanVoice::Synth) | (Self::Silent, PlanVoice::Silent) => {}
+            (_, PlanVoice::Drum(k)) => *self = Self::Drum(DrumVoice::new(k, sample_rate)),
+            (_, PlanVoice::Synth) => *self = Self::Synth(SynthVoice::new(sample_rate)),
+            (_, PlanVoice::Silent) => *self = Self::Silent,
+        }
+    }
+}
+
+/// The real-time engine. Owned by the audio thread.
+#[derive(Debug)]
+pub struct Engine {
+    sample_rate: f32,
+    plan: Box<RenderPlan>,
+    voices: Vec<Voice>,
+    playing: bool,
+    /// Position in steps since play.
+    position: f64,
+    /// Absolute index of the next step to trigger.
+    next_step: u64,
+    /// Position (in steps) at which `next_step` fires, swing included.
+    next_trigger: f64,
+    commands: Consumer<EngineCommand>,
+    events: Producer<EngineEvent>,
+    garbage: Producer<Box<RenderPlan>>,
+}
+
+/// The UI-side end of the engine queues.
+#[derive(Debug)]
+pub struct EngineHandle {
+    commands: Producer<EngineCommand>,
+    events: Consumer<EngineEvent>,
+    garbage: Consumer<Box<RenderPlan>>,
+}
+
+impl EngineHandle {
+    /// Sends a command. Returns it back if the queue is full.
+    pub fn send(&mut self, cmd: EngineCommand) -> Result<(), EngineCommand> {
+        self.collect_garbage();
+        self.commands
+            .push(cmd)
+            .map_err(|rtrb::PushError::Full(c)| c)
+    }
+
+    /// Drains pending events into `f`.
+    pub fn drain_events(&mut self, mut f: impl FnMut(EngineEvent)) {
+        while let Ok(e) = self.events.pop() {
+            f(e);
+        }
+        self.collect_garbage();
+    }
+
+    /// Frees plans the audio thread has retired.
+    pub fn collect_garbage(&mut self) {
+        while let Ok(old) = self.garbage.pop() {
+            drop(old);
+        }
+    }
+}
+
+fn swing_offset(step: u64, swing: f32) -> f64 {
+    if step % 2 == 1 {
+        f64::from(swing.clamp(0.0, 1.0)) * 0.5
+    } else {
+        0.0
+    }
+}
+
+impl Engine {
+    /// Creates an engine and its handle. Allocates; call before the stream starts.
+    pub fn new(sample_rate: f32) -> (Self, EngineHandle) {
+        let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);
+        let (ev_tx, ev_rx) = RingBuffer::new(EVENT_CAPACITY);
+        let (gb_tx, gb_rx) = RingBuffer::new(GARBAGE_CAPACITY);
+        let mut voices = Vec::with_capacity(MAX_CHANNELS);
+        voices.resize(MAX_CHANNELS, Voice::Silent);
+        let engine = Self {
+            sample_rate,
+            plan: Box::default(),
+            voices,
+            playing: false,
+            position: 0.0,
+            next_step: 0,
+            next_trigger: 0.0,
+            commands: cmd_rx,
+            events: ev_tx,
+            garbage: gb_tx,
+        };
+        (
+            engine,
+            EngineHandle {
+                commands: cmd_tx,
+                events: ev_rx,
+                garbage: gb_rx,
+            },
+        )
+    }
+
+    /// Whether the transport is running.
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    fn handle_commands(&mut self) {
+        // Only take a plan when there is room to send the old one back: dropping it
+        // here would free memory on the audio thread.
+        while !self.garbage.is_full() {
+            let Ok(cmd) = self.commands.pop() else { break };
+            match cmd {
+                EngineCommand::Play => {
+                    self.playing = true;
+                    self.position = 0.0;
+                    self.next_step = 0;
+                    self.next_trigger = 0.0;
+                }
+                EngineCommand::Stop => self.playing = false,
+                EngineCommand::SetPlan(plan) => {
+                    let old = std::mem::replace(&mut self.plan, plan);
+                    // Cannot fail: we checked `is_full` above and we are the only producer.
+                    if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
+                        std::mem::forget(old);
+                    }
+                    for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
+                        voice.match_kind(ch.voice, self.sample_rate);
+                    }
+                }
+                EngineCommand::Audition { channel, velocity } => {
+                    if let Some(v) = self.voices.get_mut(channel) {
+                        v.trigger(velocity);
+                    }
+                }
+            }
+        }
+    }
+
+    fn trigger_step(&mut self, step: u64) {
+        let len = u64::from(self.plan.length.max(1));
+        let idx = (step % len) as usize;
+        for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
+            if let Some(&vel) = ch.steps.get(idx)
+                && vel > 0.0
+            {
+                voice.trigger(vel);
+            }
+        }
+    }
+
+    /// Renders one block into `left` and `right` (equal lengths). Real-time safe.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.handle_commands();
+        let frames = left.len().min(right.len());
+        let steps_per_sample =
+            f64::from(self.plan.bpm.max(1.0)) / 60.0 * 4.0 / f64::from(self.sample_rate.max(1.0));
+        let mut peak_l = 0.0f32;
+        let mut peak_r = 0.0f32;
+        for i in 0..frames {
+            if self.playing {
+                while self.position >= self.next_trigger {
+                    self.trigger_step(self.next_step);
+                    self.next_step += 1;
+                    self.next_trigger =
+                        self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
+                }
+                self.position += steps_per_sample;
+            }
+            let mut l = 0.0;
+            let mut r = 0.0;
+            for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
+                let s = voice.next_sample();
+                l += s * ch.gain_l;
+                r += s * ch.gain_r;
+            }
+            l *= MASTER_GAIN;
+            r *= MASTER_GAIN;
+            peak_l = peak_l.max(l.abs());
+            peak_r = peak_r.max(r.abs());
+            left[i] = l;
+            right[i] = r;
+        }
+        // Events are best-effort: if the UI is not draining, drop them rather than block.
+        let _ = self.events.push(EngineEvent::Position {
+            playing: self.playing,
+            steps: self.position,
+        });
+        let _ = self.events.push(EngineEvent::Meter {
+            left: peak_l,
+            right: peak_r,
+        });
+    }
+}
+
+/// Renders `frames` frames of `plan` from the start, in blocks of `block` frames, using
+/// the same engine code path as live playback. Returns (left, right).
+pub fn render_offline(
+    plan: RenderPlan,
+    sample_rate: f32,
+    frames: usize,
+    block: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let (mut engine, mut handle) = Engine::new(sample_rate);
+    let _ = handle.send(EngineCommand::SetPlan(Box::new(plan)));
+    let _ = handle.send(EngineCommand::Play);
+    let mut left = vec![0.0; frames];
+    let mut right = vec![0.0; frames];
+    let block = block.max(1);
+    let _ftz = crate::DenormalGuard::new();
+    for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
+        engine.process(l, r);
+        handle.drain_events(|_| {});
+    }
+    (left, right)
+}
