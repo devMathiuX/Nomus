@@ -44,6 +44,10 @@ All notable changes to this project are documented here. The format follows
   four effect slots each; channels route to an insert from their context menu. Built-in
   effects: 3-band EQ, compressor, tempo-synced delay, reverb; the master always ends in
   a peak limiter with an adjustable ceiling (format version 5).
+- MIDI keyboard input (midir): every input port is opened at start-up and plays the
+  selected channel (outlined in the Channel Rack; click a channel name to select it).
+  Notes travel from the MIDI driver straight to the audio thread through a lock-free
+  queue.
 - WAV export (`Ctrl/Cmd+R`): 16-bit (TPDF-dithered), 24-bit or 32-bit float stereo
   mixdown of the song (or current pattern) with a release tail, rendered by the live engine code.
 - Swing knob, time-signature selector and metronome (`M`) with bar accent.

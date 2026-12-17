@@ -113,6 +113,10 @@ pub(super) struct PianoState {
     scrolled: bool,
     /// Horizontal scroll offset, shared with the velocity lane.
     scroll_x: f32,
+    /// MIDI target last sent to the engine.
+    midi_target: Option<usize>,
+    /// Whether a MIDI target was ever sent.
+    midi_sent: bool,
 }
 
 impl Default for PianoState {
@@ -126,6 +130,8 @@ impl Default for PianoState {
             select_rect: None,
             scrolled: false,
             scroll_x: 0.0,
+            midi_target: None,
+            midi_sent: false,
         }
     }
 }
@@ -180,6 +186,33 @@ fn hit(notes: &[Note], p: Pos2) -> Option<(usize, bool)> {
 }
 
 impl Shell {
+    /// The selected channel: it receives MIDI input and the Piano Roll edits it. Defaults
+    /// to the first synth, else the first channel.
+    pub(super) fn selected_channel(&self) -> Option<ChannelId> {
+        self.piano_channel()
+    }
+
+    /// Selects `channel` for MIDI input and the Piano Roll.
+    pub(super) fn select_channel(&mut self, channel: ChannelId) {
+        if self.piano.channel != Some(channel) {
+            self.piano.channel = Some(channel);
+            self.piano.selected.clear();
+        }
+    }
+
+    /// Points live MIDI input at the selected channel (sent only when it changes).
+    pub(super) fn sync_midi_target(&mut self) {
+        let target = self
+            .selected_channel()
+            .and_then(|id| self.project.channels.iter().position(|c| c.id == id))
+            .filter(|&i| i < MAX_CHANNELS);
+        if !self.piano.midi_sent || self.piano.midi_target != target {
+            self.piano.midi_target = target;
+            self.piano.midi_sent = true;
+            self.send(EngineCommand::SetMidiTarget(target));
+        }
+    }
+
     /// The channel the piano roll edits: the chosen one, else the first synth, else the
     /// first channel.
     fn piano_channel(&self) -> Option<ChannelId> {

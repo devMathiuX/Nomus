@@ -45,6 +45,22 @@ mod mixer;
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
 
+/// The channel name button in the rack; the selected channel gets an accent outline.
+fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> egui::Response {
+    let button = egui::Button::new(RichText::new(name).color(p.text_primary))
+        .min_size(vec2(96.0, 24.0))
+        .fill(p.bg_raised)
+        .stroke(if selected {
+            egui::Stroke::new(1.0, p.accent_pulse)
+        } else {
+            egui::Stroke::NONE
+        });
+    ui.add(button).on_hover_text(
+        "Select for MIDI and the Piano Roll, open instrument settings (click) · more \
+         (right-click)",
+    )
+}
+
 /// Routes a knob gesture: previews go straight to the model, commits go through history.
 fn knob_edit(
     edit: KnobEdit,
@@ -462,6 +478,7 @@ impl Shell {
         self.effect_window(ui);
 
         self.sync_engine();
+        self.sync_midi_target();
 
         if self.transport.playing {
             // Wake up at the next sixteenth-note boundary, or for the next meter tick
@@ -722,6 +739,7 @@ impl Shell {
         let mut cmds = Vec::new();
         let mut preview = Vec::new();
         let any_solo = self.project.channels.iter().any(|c| c.solo);
+        let selected = self.selected_channel();
         let mut auditions = Vec::new();
         let mut open_editor = None;
         let mut open_piano = None;
@@ -765,12 +783,7 @@ impl Shell {
                     channel: id,
                     pan: v * 2.0 - 1.0,
                 });
-                let name = egui::Button::new(RichText::new(&ch.name).color(p.text_primary))
-                    .min_size(vec2(96.0, 24.0))
-                    .fill(p.bg_raised);
-                let r = ui
-                    .add(name)
-                    .on_hover_text("Instrument settings (click) · more (right-click)");
+                let r = channel_name_button(ui, &p, &ch.name, selected == Some(ch.id));
                 if r.clicked() {
                     open_editor = Some(ch.id);
                 }
@@ -801,6 +814,9 @@ impl Shell {
         }
         if let Some(id) = open_piano {
             self.open_piano_roll(id);
+        }
+        if let Some(id) = open_editor {
+            self.select_channel(id);
         }
         if open_editor.is_some() {
             self.editing = open_editor;

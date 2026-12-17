@@ -16,8 +16,8 @@ mod plan;
 
 pub use denormal::DenormalGuard;
 pub use engine::{
-    Engine, EngineCommand, EngineEvent, EngineHandle, FxSync, Garbage, STEP_KEY, render_offline,
-    render_offline_steps,
+    Engine, EngineCommand, EngineEvent, EngineHandle, FxSync, Garbage, MidiEvent, STEP_KEY,
+    render_offline, render_offline_steps,
 };
 pub use nomus_dsp::SampleData;
 pub use plan::{

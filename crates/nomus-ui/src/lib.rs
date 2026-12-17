@@ -11,5 +11,5 @@ mod shell;
 pub mod theme;
 pub mod widgets;
 
-pub use nomus_engine::SampleData;
+pub use nomus_engine::{EngineHandle, SampleData};
 pub use shell::{ExportFormat, ExportSettings, FileRequest, SampleBackend, Shell, Tab};

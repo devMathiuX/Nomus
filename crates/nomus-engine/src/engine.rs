@@ -37,6 +37,9 @@ pub enum EngineCommand {
     /// The sender must keep its own reference to the sample alive (the UI sample cache
     /// does) so the audio thread never drops the last one.
     Preview(Option<Arc<SampleData>>),
+    /// Send live MIDI input to this plan channel (`None` = nowhere). Held notes on the
+    /// previous target are released.
+    SetMidiTarget(Option<usize>),
     /// Install (or clear) the effect instance of a mixer slot. Units are created off the
     /// audio thread; the replaced one is sent back for deallocation. See [`FxSync`].
     SetEffect {
@@ -47,6 +50,25 @@ pub enum EngineCommand {
         /// The new unit, or `None` to empty the slot.
         unit: Option<Box<EffectUnit>>,
     },
+}
+
+/// A MIDI message for the engine, already parsed (see `nomus-io`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiEvent {
+    /// Key pressed.
+    NoteOn {
+        /// MIDI key.
+        key: u8,
+        /// Velocity `1..=127`.
+        velocity: u8,
+    },
+    /// Key released.
+    NoteOff {
+        /// MIDI key.
+        key: u8,
+    },
+    /// Release every held note (CC 123 / panic).
+    AllNotesOff,
 }
 
 /// Things the audio thread hands back to the UI thread to free.
@@ -80,6 +102,7 @@ pub enum EngineEvent {
 }
 
 const COMMAND_CAPACITY: usize = 256;
+const MIDI_CAPACITY: usize = 512;
 const EVENT_CAPACITY: usize = 1024;
 const GARBAGE_CAPACITY: usize = 64;
 const MASTER_GAIN: f32 = 0.7;
@@ -125,6 +148,23 @@ impl Voice {
             Self::Synth(s) => s.note_on(key, velocity, Some(gate)),
             Self::Sampler(s) => s.trigger(velocity),
             Self::Silent => {}
+        }
+    }
+
+    /// Starts `key` with no gate: it sounds until [`Voice::release`].
+    #[inline]
+    fn hold(&mut self, key: u8, velocity: f32) {
+        match self {
+            Self::Synth(s) => s.note_on(key, velocity, None),
+            other => other.trigger(key, velocity, u32::MAX),
+        }
+    }
+
+    /// Releases a held `key` (drums and the one-shot sampler ring out on their own).
+    #[inline]
+    fn release(&mut self, key: u8) {
+        if let Self::Synth(s) = self {
+            s.note_off(key);
         }
     }
 
@@ -184,6 +224,12 @@ pub struct Engine {
     commands: Consumer<EngineCommand>,
     events: Producer<EngineEvent>,
     garbage: Producer<Garbage>,
+    /// Live MIDI input (its producer lives on the MIDI driver's thread).
+    midi: Consumer<MidiEvent>,
+    /// Plan channel receiving live MIDI.
+    midi_target: Option<usize>,
+    /// Keys currently held from MIDI, to release them when the target changes.
+    held: [bool; 128],
     /// Effect instances per mixer track and slot.
     fx: Vec<[Option<Box<EffectUnit>>; FX_SLOTS]>,
     /// Master limiter (always on, last in the chain).
@@ -197,6 +243,7 @@ pub struct EngineHandle {
     events: Consumer<EngineEvent>,
     garbage: Consumer<Garbage>,
     sample_rate: f32,
+    midi: Option<Producer<MidiEvent>>,
 }
 
 impl EngineHandle {
@@ -214,6 +261,12 @@ impl EngineHandle {
             f(e);
         }
         self.collect_garbage();
+    }
+
+    /// Takes the producer end of the live-MIDI queue (once). Push parsed MIDI into it from
+    /// the MIDI driver thread; the engine reads it at the start of every block.
+    pub fn take_midi_input(&mut self) -> Option<Producer<MidiEvent>> {
+        self.midi.take()
     }
 
     /// Sample rate of the engine this handle drives.
@@ -277,6 +330,7 @@ impl Engine {
         let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);
         let (ev_tx, ev_rx) = RingBuffer::new(EVENT_CAPACITY);
         let (gb_tx, gb_rx) = RingBuffer::new(GARBAGE_CAPACITY);
+        let (midi_tx, midi_rx) = RingBuffer::new(MIDI_CAPACITY);
         let mut voices = Vec::with_capacity(MAX_CHANNELS);
         voices.resize(MAX_CHANNELS, Voice::Silent);
         let engine = Self {
@@ -297,6 +351,9 @@ impl Engine {
             commands: cmd_rx,
             events: ev_tx,
             garbage: gb_tx,
+            midi: midi_rx,
+            midi_target: None,
+            held: [false; 128],
             fx: (0..MIXER_TRACKS)
                 .map(|_| std::array::from_fn(|_| None))
                 .collect(),
@@ -309,8 +366,42 @@ impl Engine {
                 events: ev_rx,
                 garbage: gb_rx,
                 sample_rate,
+                midi: Some(midi_tx),
             },
         )
+    }
+
+    fn release_held(&mut self) {
+        if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
+            for (key, held) in self.held.iter_mut().enumerate() {
+                if *held {
+                    v.release(key as u8);
+                    *held = false;
+                }
+            }
+        }
+    }
+
+    fn handle_midi(&mut self) {
+        while let Ok(e) = self.midi.pop() {
+            match e {
+                MidiEvent::AllNotesOff => self.release_held(),
+                MidiEvent::NoteOn { key, velocity } => {
+                    let key = key.min(127);
+                    if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
+                        v.hold(key, f32::from(velocity.min(127)) / 127.0);
+                        self.held[usize::from(key)] = true;
+                    }
+                }
+                MidiEvent::NoteOff { key } => {
+                    let key = key.min(127);
+                    if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
+                        v.release(key);
+                    }
+                    self.held[usize::from(key)] = false;
+                }
+            }
+        }
     }
 
     /// Pushes the plan's mixer parameters into the live effect units (no allocation).
@@ -382,6 +473,12 @@ impl Engine {
                 } => {
                     if let Some(v) = self.voices.get_mut(channel) {
                         v.trigger(key, velocity, self.samples_per_step);
+                    }
+                }
+                EngineCommand::SetMidiTarget(target) => {
+                    if target != self.midi_target {
+                        self.release_held();
+                        self.midi_target = target;
                     }
                 }
                 EngineCommand::SetEffect { track, slot, unit } => {
@@ -477,6 +574,7 @@ impl Engine {
     /// Renders one block into `left` and `right` (equal lengths). Real-time safe.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.handle_commands();
+        self.handle_midi();
         let frames = left.len().min(right.len());
         let steps_per_sample =
             f64::from(self.plan.bpm.max(1.0)) / 60.0 * 4.0 / f64::from(self.sample_rate.max(1.0));

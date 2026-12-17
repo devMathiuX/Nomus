@@ -28,7 +28,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] Browser: sample files with preview
 - [x] Project: new/open/save/save-as, autosave, crash recovery
 - [x] Export: WAV 16/24/32-bit float stereo mixdown
-- [ ] MIDI keyboard input to the selected channel
+- [x] MIDI keyboard input to the selected channel
 
 ## v0.2 "Open Door"
 

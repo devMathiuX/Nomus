@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use nomus_core::{Command, Project};
-use nomus_io::AudioOutput;
+use nomus_io::{AudioOutput, MidiInputs};
 use nomus_ui::{ExportFormat, ExportSettings, FileRequest, SampleBackend, SampleData, Shell};
 use session::{AUTOSAVE_SECONDS, Session};
 
@@ -16,6 +16,8 @@ struct NomusApp {
     shell: Shell,
     /// Keeps the audio stream alive; `None` when no output device is available.
     audio: Option<AudioOutput>,
+    /// Keeps the MIDI input connections open.
+    _midi: Option<MidiInputs>,
     /// Engine sample rate (samples are decoded at it; exports render at it).
     sample_rate: u32,
     session: Session,
@@ -263,7 +265,7 @@ fn main() -> Result<()> {
         "Nomus",
         options,
         Box::new(|cc| {
-            let (audio, engine) = match AudioOutput::start() {
+            let (audio, mut engine) = match AudioOutput::start() {
                 Ok((audio, handle)) => (Some(audio), Some(handle)),
                 Err(e) => {
                     tracing::warn!("audio disabled: {e}");
@@ -271,15 +273,22 @@ fn main() -> Result<()> {
                 }
             };
             let sample_rate = audio.as_ref().map_or(48_000, AudioOutput::sample_rate);
+            let midi = engine
+                .as_mut()
+                .and_then(nomus_ui::EngineHandle::take_midi_input)
+                .map(MidiInputs::connect_all);
             let (session, recovered) = Session::open();
             let mut shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
             if let Some(project) = recovered {
                 shell.offer_recovery(project);
+            } else if let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty()) {
+                shell.notify(format!("MIDI input: {}", m.port_names().join(", ")), false);
             }
             Ok(Box::new(NomusApp {
                 shell,
                 audio,
+                _midi: midi,
                 sample_rate,
                 session,
                 autosaved_revision: 0,
