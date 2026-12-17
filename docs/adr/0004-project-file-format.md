@@ -17,8 +17,8 @@ file is malformed or malicious.
 - Files above 64 MiB and nesting deeper than 64 levels are rejected.
 - Files from a newer Nomus are rejected with a clear error rather than partially loaded.
 - An `insta` snapshot of the serialized demo project makes every format change intentional;
-  a property test asserts the loader never panics on arbitrary input. A `cargo-fuzz`
-  target will be added alongside the save/open UI.
+  a property test asserts the loader never panics on arbitrary input, and the
+  `fuzz/` crate has a `cargo-fuzz` target (`load_project`).
 
 ## Consequences
 

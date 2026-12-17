@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+exclude = ["fuzz"]
 default-members = ["crates/*"]
 
 [workspace.package]
@@ -28,6 +29,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 rtrb = "0.4"
 cpal = "0.18"
+rfd = "0.18"
+directories = "6"
 egui = { version = "0.38", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "accesskit", "clipboard"] }
 proptest = "1"

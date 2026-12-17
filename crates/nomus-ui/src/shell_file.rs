@@ -1,0 +1,208 @@
+//! Project file actions as seen by the UI: new/open/save requests, dirty tracking,
+//! the window title, crash-recovery and status banners.
+//!
+//! The UI never touches the file system itself: it raises a [`FileRequest`] which the
+//! application fulfils (dialogs, I/O) and reports back through the `Shell` methods below.
+
+use std::path::{Path, PathBuf};
+
+use egui::{Key, KeyboardShortcut, Modifiers, RichText, Ui};
+use nomus_core::{History, Project};
+
+use super::Shell;
+
+const NEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const SAVE_AS: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+
+/// How long a status message stays visible, in seconds.
+const NOTICE_SECONDS: f64 = 4.0;
+
+/// A file operation the application should perform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileRequest {
+    /// Start a new project (the app may confirm discarding changes).
+    New,
+    /// Pick a project file and open it.
+    Open,
+    /// Save to the current path, or ask for one.
+    Save,
+    /// Ask for a path and save there.
+    SaveAs,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct FileState {
+    path: Option<PathBuf>,
+    saved_revision: u64,
+    request: Option<FileRequest>,
+    recovery: Option<Project>,
+    notice: Option<(String, bool, f64)>,
+    title: String,
+}
+
+impl Shell {
+    /// Takes the pending file request, if any.
+    pub fn take_file_request(&mut self) -> Option<FileRequest> {
+        self.files.request.take()
+    }
+
+    /// Path of the open project, if it has been saved.
+    pub fn project_path(&self) -> Option<&Path> {
+        self.files.path.as_deref()
+    }
+
+    /// Whether the project has edits that are not saved.
+    pub fn is_dirty(&self) -> bool {
+        self.history.revision() != self.files.saved_revision
+    }
+
+    /// Replaces the open project (after New/Open/Restore), clearing undo history.
+    pub fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
+        if self.transport.playing {
+            self.toggle_play(0.0);
+        }
+        self.project = project;
+        self.history = History::new();
+        self.pattern = self.project.patterns[0].id;
+        self.files.path = path;
+        self.files.saved_revision = self.history.revision();
+        self.plan_dirty = true;
+    }
+
+    /// Records a successful save to `path`.
+    pub fn mark_saved(&mut self, path: PathBuf) {
+        self.files.path = Some(path);
+        self.files.saved_revision = self.history.revision();
+    }
+
+    /// Offers to restore `project`, recovered from an autosave after a crash.
+    pub fn offer_recovery(&mut self, project: Project) {
+        self.files.recovery = Some(project);
+    }
+
+    /// Shows a short status message (`error` styles it as a failure).
+    pub fn notify(&mut self, message: impl Into<String>, error: bool) {
+        self.files.notice = Some((message.into(), error, f64::NAN));
+    }
+
+    pub(super) fn handle_file_shortcuts(&mut self, ui: &mut Ui) {
+        let req = ui.input_mut(|i| {
+            if i.consume_shortcut(&SAVE_AS) {
+                Some(FileRequest::SaveAs)
+            } else if i.consume_shortcut(&SAVE) {
+                Some(FileRequest::Save)
+            } else if i.consume_shortcut(&OPEN) {
+                Some(FileRequest::Open)
+            } else if i.consume_shortcut(&NEW) {
+                Some(FileRequest::New)
+            } else {
+                None
+            }
+        });
+        if req.is_some() {
+            self.files.request = req;
+        }
+    }
+
+    pub(super) fn update_title(&mut self, ui: &Ui) {
+        let name = self
+            .files
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or_else(
+                || self.project.name.clone(),
+                |s| s.to_string_lossy().into_owned(),
+            );
+        let title = format!(
+            "{}{} — Nomus",
+            if self.is_dirty() { "• " } else { "" },
+            name
+        );
+        if title != self.files.title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.files.title = title;
+        }
+    }
+
+    pub(super) fn file_menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("File", |ui| {
+            let mut item = |ui: &mut Ui, label: &str, shortcut: &KeyboardShortcut, req| {
+                let text = format!("{label}    {}", ui.ctx().format_shortcut(shortcut));
+                if ui.button(text).clicked() {
+                    self.files.request = Some(req);
+                    ui.close();
+                }
+            };
+            item(ui, "New", &NEW, FileRequest::New);
+            item(ui, "Open…", &OPEN, FileRequest::Open);
+            item(ui, "Save", &SAVE, FileRequest::Save);
+            item(ui, "Save as…", &SAVE_AS, FileRequest::SaveAs);
+        });
+    }
+
+    /// Crash-recovery offer and transient status messages, drawn as a bottom strip.
+    pub(super) fn banners(&mut self, ui: &mut Ui, now: f64) {
+        let p = self.palette;
+        if let Some((_, _, shown_at)) = &mut self.files.notice {
+            if shown_at.is_nan() {
+                *shown_at = now;
+            }
+            let remaining = *shown_at + NOTICE_SECONDS - now;
+            if remaining <= 0.0 {
+                self.files.notice = None;
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+            }
+        }
+        if self.files.recovery.is_none() && self.files.notice.is_none() {
+            return;
+        }
+        let mut restore = None;
+        egui::Area::new(egui::Id::unique("nomus-banners"))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(p.bg_raised)
+                    .stroke(egui::Stroke::new(1.0, p.line_subtle))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::vec2(14.0, 10.0))
+                    .show(ui, |ui| {
+                        if self.files.recovery.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Nomus didn't close cleanly. Restore the autosaved project?")
+                                        .color(p.text_primary),
+                                );
+                                if ui.button(RichText::new("Restore").color(p.accent_pulse)).clicked() {
+                                    restore = Some(true);
+                                }
+                                if ui.button("Discard").clicked() {
+                                    restore = Some(false);
+                                }
+                            });
+                        }
+                        if let Some((msg, error, _)) = &self.files.notice {
+                            let color = if *error { p.state_clip } else { p.text_primary };
+                            ui.label(RichText::new(msg).color(color));
+                        }
+                    });
+            });
+        match restore {
+            Some(true) => {
+                if let Some(project) = self.files.recovery.take() {
+                    self.replace_project(project, None);
+                    // Restored work is unsaved until the user saves it.
+                    self.files.saved_revision = u64::MAX;
+                }
+            }
+            Some(false) => self.files.recovery = None,
+            None => {}
+        }
+    }
+}

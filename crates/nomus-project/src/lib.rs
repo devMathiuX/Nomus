@@ -4,9 +4,15 @@
 //! `format_version`. Loading upgrades older versions through [`migrate`] step by step,
 //! so every historical file keeps opening. Loading never panics on malformed input.
 
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
 use nomus_core::Project;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// File extension of Nomus projects (`.nomus`).
+pub const EXTENSION: &str = "nomus";
 
 /// The format version written by this build.
 pub const FORMAT_VERSION: u32 = 1;
@@ -32,6 +38,47 @@ pub enum ProjectError {
     /// Serialization failed (should not happen for valid projects).
     #[error("could not serialize project: {0}")]
     Serialize(String),
+    /// Reading or writing the file failed.
+    #[error("{path}: {source}")]
+    Io {
+        /// File involved.
+        path: PathBuf,
+        /// Underlying error.
+        source: std::io::Error,
+    },
+}
+
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ProjectError + '_ {
+    move |source| ProjectError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// Writes `project` to `path` atomically: the data goes to a temporary file in the same
+/// directory, is flushed to disk, then renamed over the target. A crash mid-save never
+/// leaves a truncated project.
+pub fn save(project: &Project, path: &Path) -> Result<(), ProjectError> {
+    let text = to_string(project)?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(io_err(&tmp))?;
+        f.write_all(text.as_bytes()).map_err(io_err(&tmp))?;
+        f.sync_all().map_err(io_err(&tmp))?;
+    }
+    std::fs::rename(&tmp, path).map_err(io_err(path))
+}
+
+/// Reads and validates a project from `path`.
+pub fn load(path: &Path) -> Result<Project, ProjectError> {
+    let meta = std::fs::metadata(path).map_err(io_err(path))?;
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Err(ProjectError::TooLarge);
+    }
+    let text = std::fs::read_to_string(path).map_err(io_err(path))?;
+    from_str(&text)
 }
 
 #[derive(Deserialize)]

@@ -128,3 +128,34 @@ fn offline_render_is_deterministic_regardless_of_block_size() {
     let (b, _) = render_offline(plan, SR, 40_000, 517);
     assert_eq!(a, b);
 }
+
+#[test]
+fn metronome_clicks_on_beats_with_bar_accent() {
+    let (mut engine, mut handle) = Engine::new(SR);
+    let plan = RenderPlan::compile(&Project::new(), Project::new().patterns[0].id);
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::SetMetronome(true)).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    // 120 BPM: one beat = 24 000 frames. Render a bar and a beat.
+    let frames = 24_000 * 5;
+    let mut l = vec![0.0f32; frames];
+    let mut r = vec![0.0f32; frames];
+    for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        engine.process(a, b);
+    }
+    let peak = |from: usize| {
+        l[from..from + 2_000]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let quiet = |from: usize| l[from..from + 2_000].iter().all(|s| s.abs() < 1e-3);
+    for beat in 0..5 {
+        assert!(peak(beat * 24_000) > 0.05, "click on beat {beat}");
+        assert!(quiet(beat * 24_000 + 12_000), "silence between beats");
+    }
+    assert!(peak(0) > peak(24_000) * 1.2, "bar start is accented");
+    assert!(
+        peak(4 * 24_000) > peak(3 * 24_000) * 1.2,
+        "next bar start is accented"
+    );
+}

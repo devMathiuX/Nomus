@@ -1,0 +1,23 @@
+[package]
+name = "nomus-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+nomus-project = { path = "../crates/nomus-project" }
+
+# Not part of the main workspace: needs nightly and cargo-fuzz.
+[workspace]
+
+[[bin]]
+name = "load_project"
+path = "fuzz_targets/load_project.rs"
+test = false
+doc = false
+bench = false
