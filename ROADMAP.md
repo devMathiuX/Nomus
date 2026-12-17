@@ -18,7 +18,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 ## v0.1 "First Beat"
 
 - [x] Channel Rack / step sequencer (grid, per-step velocity, swing, mute/solo, volume/pan); extendable step count UI pending
-- [ ] Built-in instruments: sampler, 2-osc subtractive synth, drum synth — drum synth done; minimal synth voice placeholder
+- [ ] Built-in instruments: sampler, 2-osc subtractive synth, drum synth — drum synth and 2-osc synth done; sampler pending
 - [ ] Patterns: create, clone, rename, colour — create/clone/rename/colour in model; UI create done
 - [ ] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [ ] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll

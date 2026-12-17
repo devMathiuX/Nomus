@@ -23,7 +23,28 @@ fn kit_with(steps: &[(usize, u16)]) -> (Project, RenderPlan) {
 
 #[test]
 fn process_loop_never_allocates() {
-    let (p, plan) = kit_with(&[(0, 0), (1, 4), (2, 2), (2, 6), (0, 8)]);
+    let (mut p, _) = kit_with(&[(0, 0), (1, 4), (2, 2), (2, 6), (0, 8)]);
+    // Add a synth channel playing every other step.
+    let synth = nomus_core::Channel::new(
+        nomus_core::ChannelId(p.next_id),
+        "Synth",
+        nomus_core::Instrument::Synth(nomus_core::SynthParams::default()),
+    );
+    let synth_id = synth.id;
+    Command::AddChannel {
+        index: 3,
+        channel: synth,
+        rows: vec![],
+    }
+    .apply(&mut p)
+    .unwrap();
+    for i in (0..16).step_by(2) {
+        Command::toggle_step(&p, p.patterns[0].id, synth_id, i)
+            .unwrap()
+            .apply(&mut p)
+            .unwrap();
+    }
+    let plan = RenderPlan::compile(&p, p.patterns[0].id);
     let (mut engine, mut handle) = Engine::new(SR);
     let mut l = vec![0.0f32; 128];
     let mut r = vec![0.0f32; 128];
@@ -157,5 +178,39 @@ fn metronome_clicks_on_beats_with_bar_accent() {
     assert!(
         peak(4 * 24_000) > peak(3 * 24_000) * 1.2,
         "next bar start is accented"
+    );
+}
+
+#[test]
+fn synth_steps_sound_and_release_within_the_step() {
+    let mut p = Project::new();
+    let ch = nomus_core::Channel::new(
+        nomus_core::ChannelId(p.next_id),
+        "Synth",
+        nomus_core::Instrument::Synth(nomus_core::SynthParams {
+            release: 0.01,
+            ..Default::default()
+        }),
+    );
+    let id = ch.id;
+    Command::AddChannel {
+        index: 0,
+        channel: ch,
+        rows: vec![],
+    }
+    .apply(&mut p)
+    .unwrap();
+    Command::toggle_step(&p, p.patterns[0].id, id, 0)
+        .unwrap()
+        .apply(&mut p)
+        .unwrap();
+    let (l, _) = render_offline(RenderPlan::compile(&p, p.patterns[0].id), SR, 24_000, 128);
+    assert!(
+        l[..6_000].iter().any(|s| s.abs() > 0.02),
+        "note sounds during its step"
+    );
+    assert!(
+        l[12_000..].iter().all(|s| s.abs() < 1e-3),
+        "note released after its step"
     );
 }

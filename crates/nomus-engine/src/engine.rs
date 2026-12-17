@@ -1,6 +1,6 @@
 //! The audio-thread engine and its UI-side handle.
 
-use nomus_dsp::{Click, DrumVoice, SynthVoice};
+use nomus_dsp::{Click, DrumVoice, Synth};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::plan::{MAX_CHANNELS, PlanVoice, RenderPlan};
@@ -50,12 +50,19 @@ const GARBAGE_CAPACITY: usize = 64;
 const MASTER_GAIN: f32 = 0.7;
 
 /// A preallocated voice slot.
+///
+/// Variants are stored inline on purpose: boxing the synth would allocate when a slot
+/// changes instrument, which happens on the audio thread.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 enum Voice {
     Drum(DrumVoice),
-    Synth(SynthVoice),
+    Synth(Synth),
     Silent,
 }
+
+/// Note the step sequencer plays on synth channels (C5).
+const STEP_NOTE: u8 = 72;
 
 impl Voice {
     #[inline]
@@ -68,10 +75,10 @@ impl Voice {
     }
 
     #[inline]
-    fn trigger(&mut self, velocity: f32) {
+    fn trigger(&mut self, velocity: f32, gate: u32) {
         match self {
             Self::Drum(d) => d.trigger(velocity),
-            Self::Synth(s) => s.trigger(60.0, velocity),
+            Self::Synth(s) => s.note_on(STEP_NOTE, velocity, Some(gate)),
             Self::Silent => {}
         }
     }
@@ -84,9 +91,16 @@ impl Voice {
                     *d = DrumVoice::new(k, sample_rate);
                 }
             }
-            (Self::Synth(_), PlanVoice::Synth) | (Self::Silent, PlanVoice::Silent) => {}
+            (Self::Synth(s), PlanVoice::Synth(settings)) => {
+                if *s.settings() != settings {
+                    s.set_settings(settings);
+                }
+            }
+            (Self::Silent, PlanVoice::Silent) => {}
             (_, PlanVoice::Drum(k)) => *self = Self::Drum(DrumVoice::new(k, sample_rate)),
-            (_, PlanVoice::Synth) => *self = Self::Synth(SynthVoice::new(sample_rate)),
+            (_, PlanVoice::Synth(settings)) => {
+                *self = Self::Synth(Synth::new(sample_rate, settings));
+            }
             (_, PlanVoice::Silent) => *self = Self::Silent,
         }
     }
@@ -100,6 +114,8 @@ pub struct Engine {
     voices: Vec<Voice>,
     metronome: bool,
     click: Click,
+    /// Length of one sixteenth-note step at the current tempo, in samples.
+    samples_per_step: u32,
     playing: bool,
     /// Position in steps since play.
     position: f64,
@@ -167,6 +183,7 @@ impl Engine {
             voices,
             metronome: false,
             click: Click::new(sample_rate),
+            samples_per_step: (sample_rate * 0.125) as u32,
             playing: false,
             position: 0.0,
             next_step: 0,
@@ -216,7 +233,7 @@ impl Engine {
                 }
                 EngineCommand::Audition { channel, velocity } => {
                     if let Some(v) = self.voices.get_mut(channel) {
-                        v.trigger(velocity);
+                        v.trigger(velocity, self.samples_per_step);
                     }
                 }
             }
@@ -225,6 +242,10 @@ impl Engine {
 
     fn trigger_step(&mut self, step: u64) {
         let len = u64::from(self.plan.length.max(1));
+        // Synth notes from steps last just under one step.
+        let gate = self
+            .samples_per_step
+            .saturating_sub(self.samples_per_step / 8);
         let idx = (step % len) as usize;
         if self.metronome && step.is_multiple_of(4) {
             let beat = step / 4;
@@ -235,7 +256,7 @@ impl Engine {
             if let Some(&vel) = ch.steps.get(idx)
                 && vel > 0.0
             {
-                voice.trigger(vel);
+                voice.trigger(vel, gate);
             }
         }
     }
@@ -246,6 +267,7 @@ impl Engine {
         let frames = left.len().min(right.len());
         let steps_per_sample =
             f64::from(self.plan.bpm.max(1.0)) / 60.0 * 4.0 / f64::from(self.sample_rate.max(1.0));
+        self.samples_per_step = (1.0 / steps_per_sample.max(1e-9)).min(f64::from(u32::MAX)) as u32;
         let mut peak_l = 0.0f32;
         let mut peak_r = 0.0f32;
         for i in 0..frames {

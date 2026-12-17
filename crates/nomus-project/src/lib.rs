@@ -15,7 +15,11 @@ use thiserror::Error;
 pub const EXTENSION: &str = "nomus";
 
 /// The format version written by this build.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// History:
+/// * 1: initial format.
+/// * 2: `Instrument::Synth` carries `SynthParams` (`Synth` becomes `Synth((...))`).
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Upper bound on the size of a project file we are willing to parse (64 MiB).
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -87,14 +91,14 @@ struct VersionProbe {
 }
 
 #[derive(Serialize, Deserialize)]
-struct FileV1 {
+struct File {
     format_version: u32,
     project: Project,
 }
 
 /// Serializes `project` to pretty RON text in the current format.
 pub fn to_string(project: &Project) -> Result<String, ProjectError> {
-    let file = FileV1 {
+    let file = File {
         format_version: FORMAT_VERSION,
         project: project.clone(),
     };
@@ -114,7 +118,7 @@ pub fn from_str(text: &str) -> Result<Project, ProjectError> {
         .from_str(text)
         .map_err(|e| ProjectError::Parse(e.to_string()))?;
     let text = migrate(probe.format_version, text)?;
-    let file: FileV1 = opts
+    let file: File = opts
         .from_str(&text)
         .map_err(|e| ProjectError::Parse(e.to_string()))?;
     validate(file.project)
@@ -124,11 +128,68 @@ pub fn from_str(text: &str) -> Result<Project, ProjectError> {
 ///
 /// Each future format bump adds one `vN -> vN+1` step here.
 pub fn migrate(version: u32, text: &str) -> Result<String, ProjectError> {
-    match version {
-        FORMAT_VERSION => Ok(text.to_owned()),
-        v if v > FORMAT_VERSION => Err(ProjectError::TooNew { found: v }),
-        v => Err(ProjectError::Parse(format!("unknown format version {v}"))),
+    if version > FORMAT_VERSION {
+        return Err(ProjectError::TooNew { found: version });
     }
+    if version == 0 {
+        return Err(ProjectError::Parse("unknown format version 0".to_owned()));
+    }
+    let mut version = version;
+    let mut text = text.to_owned();
+    while version < FORMAT_VERSION {
+        text = match version {
+            1 => v1_to_v2(&text),
+            _ => unreachable!("every version below FORMAT_VERSION has a step"),
+        };
+        version += 1;
+    }
+    Ok(replace_version(&text, FORMAT_VERSION))
+}
+
+/// Rewrites the first `format_version` value to `version`.
+fn replace_version(text: &str, version: u32) -> String {
+    let Some(start) = text.find("format_version") else {
+        return text.to_owned();
+    };
+    let Some(colon) = text[start..].find(':').map(|c| start + c + 1) else {
+        return text.to_owned();
+    };
+    let after = &text[colon..];
+    let lead = after.len() - after.trim_start().len();
+    let digits = after[lead..].bytes().take_while(u8::is_ascii_digit).count();
+    format!(
+        "{} {version}{}",
+        &text[..colon],
+        &text[colon + lead + digits..]
+    )
+}
+
+/// v1 → v2: `instrument: Synth` (unit variant) becomes `instrument: Synth(())`, a synth
+/// with default `SynthParams` (all its fields are `#[serde(default)]`).
+fn v1_to_v2(text: &str) -> String {
+    const KEY: &str = "instrument";
+    let ws = |s: &str| s.len() - s.trim_start().len();
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut rest = text;
+    while let Some(i) = rest.find(KEY) {
+        out.push_str(&rest[..i + KEY.len()]);
+        rest = &rest[i + KEY.len()..];
+        let a = ws(rest);
+        if !rest[a..].starts_with(':') {
+            continue;
+        }
+        let b = a + 1 + ws(&rest[a + 1..]);
+        if let Some(after) = rest[b..].strip_prefix("Synth") {
+            let c = ws(after);
+            if after[c..].starts_with(',') || after[c..].starts_with(')') {
+                out.push_str(&rest[..b]);
+                out.push_str("Synth(())");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Repairs or rejects semantically invalid data so the rest of Nomus can trust the model.

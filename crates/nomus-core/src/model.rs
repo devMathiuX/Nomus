@@ -59,13 +59,119 @@ pub enum DrumVoice {
     Hat,
 }
 
+/// Oscillator waveform of the built-in synth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Waveform {
+    /// Band-limited sawtooth.
+    Saw,
+    /// Band-limited square.
+    Square,
+    /// Triangle.
+    Triangle,
+    /// Sine.
+    Sine,
+}
+
+/// One oscillator of the built-in synth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Oscillator {
+    /// Waveform.
+    pub wave: Waveform,
+    /// Octave offset, `-3..=3`.
+    pub octave: i8,
+    /// Fine tune in cents, `-100.0..=100.0`.
+    pub detune: f32,
+    /// Level, `0.0..=1.0`.
+    pub level: f32,
+}
+
+impl Default for Oscillator {
+    fn default() -> Self {
+        Self {
+            wave: Waveform::Saw,
+            octave: 0,
+            detune: 0.0,
+            level: 0.8,
+        }
+    }
+}
+
+/// Settings of the built-in two-oscillator subtractive synth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SynthParams {
+    /// Oscillator 1.
+    pub osc1: Oscillator,
+    /// Oscillator 2.
+    pub osc2: Oscillator,
+    /// Low-pass cutoff in Hz, `20.0..=20000.0`.
+    pub cutoff: f32,
+    /// Filter resonance, `0.0..=1.0`.
+    pub resonance: f32,
+    /// Attack in seconds.
+    pub attack: f32,
+    /// Decay in seconds.
+    pub decay: f32,
+    /// Sustain level, `0.0..=1.0`.
+    pub sustain: f32,
+    /// Release in seconds.
+    pub release: f32,
+}
+
+impl Default for SynthParams {
+    fn default() -> Self {
+        Self {
+            osc1: Oscillator::default(),
+            osc2: Oscillator {
+                wave: Waveform::Square,
+                octave: -1,
+                detune: 7.0,
+                level: 0.5,
+            },
+            cutoff: 2_400.0,
+            resonance: 0.2,
+            attack: 0.005,
+            decay: 0.25,
+            sustain: 0.6,
+            release: 0.25,
+        }
+    }
+}
+
+impl SynthParams {
+    /// Returns a copy with every value clamped into its valid range (NaN → default).
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let d = Self::default();
+        let f =
+            |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        let osc = |o: Oscillator, def: Oscillator| Oscillator {
+            wave: o.wave,
+            octave: o.octave.clamp(-3, 3),
+            detune: f(o.detune, -100.0, 100.0, def.detune),
+            level: f(o.level, 0.0, 1.0, def.level),
+        };
+        Self {
+            osc1: osc(self.osc1, d.osc1),
+            osc2: osc(self.osc2, d.osc2),
+            cutoff: f(self.cutoff, 20.0, 20_000.0, d.cutoff),
+            resonance: f(self.resonance, 0.0, 1.0, d.resonance),
+            attack: f(self.attack, 0.0, 10.0, d.attack),
+            decay: f(self.decay, 0.0, 10.0, d.decay),
+            sustain: f(self.sustain, 0.0, 1.0, d.sustain),
+            release: f(self.release, 0.0, 10.0, d.release),
+        }
+    }
+}
+
 /// The sound source of a channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Instrument {
     /// Built-in drum synthesizer.
     Drum(DrumVoice),
     /// Built-in two-oscillator subtractive synthesizer.
-    Synth,
+    Synth(SynthParams),
     /// Built-in sampler playing the audio file at `path` (relative to the project when possible).
     Sampler {
         /// Path of the sample file.

@@ -30,3 +30,7 @@ All notable changes to this project are documented here. The format follows
 - Per-step velocity: right-drag a lit step; the fill height shows velocity.
 - Swing knob, time-signature selector and metronome (`M`) with bar accent.
 - Tempo drags are one undo step per gesture.
+- Two-oscillator subtractive synth: 8 voices, PolyBLEP saw/square, triangle, sine,
+  resonant TPT state-variable low-pass, ADSR; instrument editor window with knobs.
+- "+ Add channel" menu (kick, snare, hat, synth) and "Delete channel" context menu.
+- Project format version 2 (synth parameters), with automatic migration of v1 files.
