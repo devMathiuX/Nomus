@@ -57,6 +57,7 @@ impl Shell {
                 index,
                 channel,
                 rows: Vec::new(),
+                notes: Vec::new(),
             });
         }
     }

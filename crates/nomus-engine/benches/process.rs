@@ -20,6 +20,7 @@ fn busy_project(channels: usize) -> Project {
             index: i,
             channel,
             rows: vec![],
+            notes: Vec::new(),
         }
         .apply(&mut p)
         .unwrap();

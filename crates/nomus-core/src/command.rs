@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{
-    Channel, ChannelId, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, Pattern, PatternId,
-    Project, Step, StepRow, TimeSignature,
+    Channel, ChannelId, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, Note, NoteRow, Pattern,
+    PatternId, Project, Step, StepRow, TimeSignature, normalize_notes,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -110,8 +110,21 @@ pub enum Command {
         channel: Channel,
         /// Step rows to restore, per pattern.
         rows: Vec<(PatternId, StepRow)>,
+        /// Piano-roll notes to restore, per pattern.
+        #[serde(default)]
+        notes: Vec<(PatternId, Vec<Note>)>,
     },
-    /// Remove a channel and all its step rows.
+    /// Replace all piano-roll notes of one channel in one pattern (normalized: sorted,
+    /// clamped, duplicates at the same start and key removed).
+    SetNotes {
+        /// Target pattern.
+        pattern: PatternId,
+        /// Target channel.
+        channel: ChannelId,
+        /// The new notes (empty removes the row).
+        notes: Vec<Note>,
+    },
+    /// Remove a channel and all its step rows and notes.
     RemoveChannel {
         /// Channel to remove.
         channel: ChannelId,
@@ -204,6 +217,20 @@ fn put_row(
                 pattern.rows.insert(i, StepRow { channel, steps: s });
             }
             None
+        }
+    }
+}
+
+/// Replaces a channel's note row (empty removes it), keeping rows sorted by channel id.
+/// Returns the previous notes.
+fn put_notes(pattern: &mut Pattern, channel: ChannelId, notes: Vec<Note>) -> Vec<Note> {
+    match pattern.notes.binary_search_by_key(&channel, |r| r.channel) {
+        Ok(i) if notes.is_empty() => pattern.notes.remove(i).notes,
+        Ok(i) => std::mem::replace(&mut pattern.notes[i].notes, notes),
+        Err(_) if notes.is_empty() => Vec::new(),
+        Err(i) => {
+            pattern.notes.insert(i, NoteRow { channel, notes });
+            Vec::new()
         }
     }
 }
@@ -393,13 +420,14 @@ impl Command {
                 index,
                 channel,
                 rows,
+                notes,
             } => {
                 if id_in_use(project, channel.id.0) {
                     return Err(CoreError::DuplicateId(channel.id.0));
                 }
-                for (pid, _) in &rows {
-                    if project.pattern(*pid).is_none() {
-                        return Err(CoreError::UnknownPattern(*pid));
+                for pid in rows.iter().map(|r| r.0).chain(notes.iter().map(|n| n.0)) {
+                    if project.pattern(pid).is_none() {
+                        return Err(CoreError::UnknownPattern(pid));
                     }
                 }
                 let old_next = project.next_id;
@@ -412,6 +440,10 @@ impl Command {
                     let pat = pattern_mut(project, pid)?;
                     row.steps.resize(pat.length as usize, Step::default());
                     put_row(pat, id, Some(row.steps));
+                }
+                for (pid, mut list) in notes {
+                    normalize_notes(&mut list);
+                    put_notes(pattern_mut(project, pid)?, id, list);
                 }
                 Self::RemoveChannel {
                     channel: id,
@@ -426,9 +458,14 @@ impl Command {
                     .ok_or(CoreError::UnknownChannel(channel))?;
                 let removed = project.channels.remove(index);
                 let mut rows = Vec::new();
+                let mut notes = Vec::new();
                 for pat in &mut project.patterns {
                     if let Some(steps) = put_row(pat, channel, None) {
                         rows.push((pat.id, StepRow { channel, steps }));
+                    }
+                    let old = put_notes(pat, channel, Vec::new());
+                    if !old.is_empty() {
+                        notes.push((pat.id, old));
                     }
                 }
                 if let Some(n) = next_id {
@@ -438,6 +475,23 @@ impl Command {
                     index,
                     channel: removed,
                     rows,
+                    notes,
+                }
+            }
+            Self::SetNotes {
+                pattern,
+                channel,
+                mut notes,
+            } => {
+                if project.channel(channel).is_none() {
+                    return Err(CoreError::UnknownChannel(channel));
+                }
+                normalize_notes(&mut notes);
+                let old = put_notes(pattern_mut(project, pattern)?, channel, notes);
+                Self::SetNotes {
+                    pattern,
+                    channel,
+                    notes: old,
                 }
             }
             Self::SetInstrument {

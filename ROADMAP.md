@@ -20,7 +20,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] Channel Rack / step sequencer (grid, per-step velocity, swing, mute/solo, volume/pan); extendable step count UI pending
 - [x] Built-in instruments: sampler (one-shot), 2-osc subtractive synth, drum synth
 - [ ] Patterns: create, clone, rename, colour — create/clone/rename/colour in model; UI create done
-- [ ] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
+- [x] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [ ] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll
 - [ ] Mixer: inserts with volume, pan, mute/solo, peak meters, 4 FX slots, master
 - [ ] Built-in effects: 3-band EQ, compressor, delay, reverb, master limiter

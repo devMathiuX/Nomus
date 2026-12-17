@@ -15,6 +15,7 @@ mod model;
 pub use command::{Command, CoreError};
 pub use history::History;
 pub use model::{
-    Channel, ChannelId, Color, DEFAULT_STEPS, DrumVoice, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM,
-    Oscillator, Pattern, PatternId, Project, Step, StepRow, SynthParams, TimeSignature, Waveform,
+    Channel, ChannelId, Color, DEFAULT_STEPS, DrumVoice, Instrument, MAX_BPM, MAX_KEY, MAX_STEPS,
+    MIN_BPM, Note, NoteRow, Oscillator, Pattern, PatternId, Project, Step, StepRow, SynthParams,
+    TICKS_PER_STEP, TimeSignature, Waveform, normalize_notes,
 };

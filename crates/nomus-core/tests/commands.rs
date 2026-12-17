@@ -1,7 +1,7 @@
 //! Every command must be exactly reversible.
 
 use nomus_core::{
-    Channel, ChannelId, Color, Command, CoreError, DrumVoice, History, Instrument, PatternId,
+    Channel, ChannelId, Color, Command, CoreError, DrumVoice, History, Instrument, Note, PatternId,
     Project, Step, SynthParams, TimeSignature,
 };
 use proptest::prelude::*;
@@ -27,6 +27,7 @@ enum Op {
     Mute(usize, bool),
     Solo(usize, bool),
     Synth(usize, f32, f32),
+    Notes(usize, usize, Vec<(u32, u32, u8, u8)>),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -51,6 +52,12 @@ fn op() -> impl Strategy<Value = Op> {
         (0usize..8, any::<bool>()).prop_map(|(a, b)| Op::Mute(a, b)),
         (0usize..8, any::<bool>()).prop_map(|(a, b)| Op::Solo(a, b)),
         (0usize..8, -100.0f32..30_000.0, -1.0f32..2.0).prop_map(|(a, c, r)| Op::Synth(a, c, r)),
+        (
+            0usize..8,
+            0usize..8,
+            prop::collection::vec((0u32..800, 0u32..200, any::<u8>(), any::<u8>()), 0..6)
+        )
+            .prop_map(|(a, b, n)| Op::Notes(a, b, n)),
     ]
 }
 
@@ -112,6 +119,20 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
                 Instrument::Synth(SynthParams::default()),
             ),
             rows: Vec::new(),
+            notes: Vec::new(),
+        },
+        Op::Notes(a, b, notes) => Command::SetNotes {
+            pattern: pid(p, a),
+            channel: cid(p, b),
+            notes: notes
+                .into_iter()
+                .map(|(start, length, key, velocity)| Note {
+                    start,
+                    length,
+                    key,
+                    velocity,
+                })
+                .collect(),
         },
         Op::RemoveChannel(a) => Command::RemoveChannel {
             channel: cid(p, a),
@@ -237,9 +258,56 @@ fn rejects_bad_input() {
         Command::AddChannel {
             index: 0,
             channel: kick,
-            rows: vec![]
+            rows: vec![],
+            notes: vec![],
         }
         .apply(&mut p),
         Err(CoreError::DuplicateId(_))
     ));
+}
+
+#[test]
+fn notes_are_normalized_and_removed_with_their_channel() {
+    let mut p = Project::with_default_kit();
+    let pat = p.patterns[0].id;
+    let ch = p.channels[0].id;
+    let n = |start, key| Note {
+        start,
+        length: 0,
+        key,
+        velocity: 0,
+    };
+    let mut h = History::new();
+    h.apply(
+        &mut p,
+        Command::SetNotes {
+            pattern: pat,
+            channel: ch,
+            notes: vec![n(48, 200), n(0, 60), n(0, 60)],
+        },
+    )
+    .unwrap();
+    let notes = p.pattern(pat).unwrap().notes(ch);
+    assert_eq!(
+        notes.len(),
+        2,
+        "duplicate at the same start and key removed"
+    );
+    assert_eq!((notes[0].start, notes[0].key), (0, 60));
+    assert_eq!(
+        (notes[1].key, notes[1].length, notes[1].velocity),
+        (127, 1, 1)
+    );
+    let before = p.clone();
+    h.apply(
+        &mut p,
+        Command::RemoveChannel {
+            channel: ch,
+            next_id: None,
+        },
+    )
+    .unwrap();
+    assert!(p.pattern(pat).unwrap().notes.is_empty());
+    h.undo(&mut p);
+    assert_eq!(p, before);
 }

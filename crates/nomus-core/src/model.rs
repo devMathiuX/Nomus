@@ -240,6 +240,45 @@ pub struct StepRow {
     pub steps: Vec<Step>,
 }
 
+/// Piano-roll time resolution: ticks per sixteenth-note step (96 PPQ).
+pub const TICKS_PER_STEP: u32 = 24;
+
+/// Highest MIDI key a note may use.
+pub const MAX_KEY: u8 = 127;
+
+/// One piano-roll note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Note {
+    /// Start, in ticks from the pattern start ([`TICKS_PER_STEP`] per step).
+    pub start: u32,
+    /// Length in ticks (at least 1).
+    pub length: u32,
+    /// MIDI key (60 = C4).
+    pub key: u8,
+    /// Velocity `1..=127`.
+    pub velocity: u8,
+}
+
+/// The piano-roll notes a pattern holds for one channel, sorted by `(start, key)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NoteRow {
+    /// Channel the notes play on.
+    pub channel: ChannelId,
+    /// Notes in canonical order.
+    pub notes: Vec<Note>,
+}
+
+/// Sorts notes canonically and clamps their fields to valid ranges.
+pub fn normalize_notes(notes: &mut Vec<Note>) {
+    for n in notes.iter_mut() {
+        n.length = n.length.max(1);
+        n.key = n.key.min(MAX_KEY);
+        n.velocity = n.velocity.clamp(1, 127);
+    }
+    notes.sort_unstable_by_key(|n| (n.start, n.key, n.length, n.velocity));
+    notes.dedup_by_key(|n| (n.start, n.key));
+}
+
 /// A pattern: a reusable block of steps for any number of channels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pattern {
@@ -253,6 +292,9 @@ pub struct Pattern {
     pub length: u16,
     /// Rows, at most one per channel. Missing rows mean "all steps off".
     pub rows: Vec<StepRow>,
+    /// Piano-roll notes, at most one row per channel, sorted by channel id.
+    #[serde(default)]
+    pub notes: Vec<NoteRow>,
 }
 
 impl Pattern {
@@ -264,12 +306,21 @@ impl Pattern {
             color: Color::PULSE,
             length: DEFAULT_STEPS,
             rows: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
     /// Returns the row for `channel`, if the pattern has one.
     pub fn row(&self, channel: ChannelId) -> Option<&StepRow> {
         self.rows.iter().find(|r| r.channel == channel)
+    }
+
+    /// Returns the piano-roll notes of `channel` (empty if none).
+    pub fn notes(&self, channel: ChannelId) -> &[Note] {
+        self.notes
+            .iter()
+            .find(|r| r.channel == channel)
+            .map_or(&[], |r| r.notes.as_slice())
     }
 
     /// Returns the step at `index` for `channel` (an "off" step if no row exists).

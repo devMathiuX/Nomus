@@ -3,7 +3,7 @@ source: crates/nomus-project/tests/format.rs
 expression: to_string(&demo()).unwrap()
 ---
 (
-  format_version: 2,
+  format_version: 3,
   project: (
     name: "Snapshot",
     bpm: 120.0,
@@ -182,6 +182,19 @@ expression: to_string(&demo()).unwrap()
               ),
               (
                 on: false,
+                velocity: 100,
+              ),
+            ],
+          ),
+        ],
+        notes: [
+          (
+            channel: (1),
+            notes: [
+              (
+                start: 0,
+                length: 24,
+                key: 60,
                 velocity: 100,
               ),
             ],

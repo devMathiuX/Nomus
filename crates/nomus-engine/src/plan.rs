@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nomus_core::{Instrument, PatternId, Project, SynthParams, Waveform};
+use nomus_core::{Instrument, PatternId, Project, SynthParams, TICKS_PER_STEP, Waveform};
 use nomus_dsp::{DrumKind, OscSettings, SampleData, SynthSettings, Wave};
 
 /// Maximum number of channels the engine renders (voices are preallocated for this many).
@@ -21,6 +21,19 @@ pub enum PlanVoice {
     Silent,
 }
 
+/// One piano-roll note, ready to render.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanNote {
+    /// Start tick within the pattern.
+    pub start: u32,
+    /// Length in ticks.
+    pub length: u32,
+    /// MIDI key.
+    pub key: u8,
+    /// Velocity `0.0..=1.0`.
+    pub velocity: f32,
+}
+
 /// One channel, ready to render.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanChannel {
@@ -32,6 +45,8 @@ pub struct PlanChannel {
     pub gain_r: f32,
     /// Per-step velocity, `0.0` for off steps; length = plan `length`.
     pub steps: Vec<f32>,
+    /// Piano-roll notes starting inside the pattern, sorted by start tick.
+    pub notes: Vec<PlanNote>,
 }
 
 /// Everything the audio thread needs, precomputed off-thread.
@@ -143,8 +158,21 @@ impl RenderPlan {
                         }
                     })
                     .collect();
+                let end = u32::from(pat.length) * TICKS_PER_STEP;
+                let notes = pat
+                    .notes(ch.id)
+                    .iter()
+                    .filter(|n| n.start < end)
+                    .map(|n| PlanNote {
+                        start: n.start,
+                        length: n.length.max(1),
+                        key: n.key,
+                        velocity: f32::from(n.velocity) / 127.0,
+                    })
+                    .collect();
                 PlanChannel {
                     voice,
+                    notes,
                     gain_l: gain * angle.cos() * std::f32::consts::SQRT_2,
                     gain_r: gain * angle.sin() * std::f32::consts::SQRT_2,
                     steps,
