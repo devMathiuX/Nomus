@@ -4,12 +4,12 @@
 
 mod session;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use nomus_core::{Command, Project};
 use nomus_io::AudioOutput;
-use nomus_ui::{FileRequest, Shell};
+use nomus_ui::{FileRequest, SampleBackend, SampleData, Shell};
 use session::{AUTOSAVE_SECONDS, Session};
 
 struct NomusApp {
@@ -166,6 +166,31 @@ fn demo_project() -> Project {
     p
 }
 
+/// Decodes samples with `nomus-io` at the output device's rate.
+struct Samples {
+    sample_rate: u32,
+}
+
+impl SampleBackend for Samples {
+    fn load(&self, path: &Path) -> Result<SampleData, String> {
+        nomus_io::load_sample(path, self.sample_rate).map_err(|e| e.to_string())
+    }
+
+    fn is_audio_file(&self, path: &Path) -> bool {
+        nomus_io::is_audio_file(path)
+    }
+}
+
+/// Folder the sample browser opens in: the user's music folder, else their home.
+fn sample_root() -> Option<PathBuf> {
+    let dirs = directories::UserDirs::new()?;
+    Some(
+        dirs.audio_dir()
+            .unwrap_or_else(|| dirs.home_dir())
+            .to_path_buf(),
+    )
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -201,8 +226,10 @@ fn main() -> Result<()> {
                     (None, None)
                 }
             };
+            let sample_rate = audio.as_ref().map_or(48_000, AudioOutput::sample_rate);
             let (session, recovered) = Session::open();
             let mut shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
+            shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
             if let Some(project) = recovered {
                 shell.offer_recovery(project);
             }

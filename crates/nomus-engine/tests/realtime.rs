@@ -214,3 +214,95 @@ fn synth_steps_sound_and_release_within_the_step() {
         "note released after its step"
     );
 }
+
+fn sampler_project(sample: &std::sync::Arc<nomus_dsp::SampleData>) -> RenderPlan {
+    let mut p = Project::with_default_kit();
+    let ch = nomus_core::Channel::new(
+        nomus_core::ChannelId(p.next_id),
+        "Sample",
+        nomus_core::Instrument::Sampler {
+            path: "hit.wav".into(),
+        },
+    );
+    let id = ch.id;
+    Command::AddChannel {
+        index: 3,
+        channel: ch,
+        rows: vec![],
+    }
+    .apply(&mut p)
+    .unwrap();
+    Command::toggle_step(&p, p.patterns[0].id, id, 4)
+        .unwrap()
+        .apply(&mut p)
+        .unwrap();
+    RenderPlan::compile_with(&p, p.patterns[0].id, &|path| {
+        (path == "hit.wav").then(|| sample.clone())
+    })
+}
+
+fn test_sample() -> std::sync::Arc<nomus_dsp::SampleData> {
+    // 10 ms of DC at 0.5 on the left, −0.5 on the right.
+    std::sync::Arc::new(nomus_dsp::SampleData {
+        left: vec![0.5; 480],
+        right: vec![-0.5; 480],
+        sample_rate: 48_000,
+    })
+}
+
+#[test]
+fn sampler_plays_stereo_on_its_step() {
+    let sample = test_sample();
+    let plan = sampler_project(&sample);
+    let step = (60.0 / plan.bpm / 4.0 * SR) as usize;
+    let (l, r) = render_offline(plan, SR, step * 8, 128);
+    // Nothing from the sampler before step 4 (kit rows are empty).
+    assert!(l[..step * 4].iter().all(|s| *s == 0.0));
+    let at = onset(&l, 0, 0.01);
+    assert!(at.abs_diff(step * 4) <= 1, "{at} vs {}", step * 4);
+    assert!(l[at + 10] > 0.0 && r[at + 10] < 0.0);
+    // One-shot: silent after the sample ends.
+    assert!(l[at + 500..].iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn sampler_and_preview_never_allocate() {
+    let sample = test_sample();
+    let plan = sampler_project(&sample);
+    let second = Box::new(sampler_project(&sample));
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    let mut second = Some(second);
+    for block in 0..1_000 {
+        if block == 100 {
+            handle
+                .send(EngineCommand::Preview(Some(sample.clone())))
+                .unwrap();
+        }
+        if block == 200 {
+            handle
+                .send(EngineCommand::SetPlan(second.take().unwrap()))
+                .unwrap();
+            handle.send(EngineCommand::Preview(None)).unwrap();
+        }
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+        handle.drain_events(|_| {});
+    }
+    handle.collect_garbage();
+}
+
+#[test]
+fn preview_plays_without_transport() {
+    let (mut engine, mut handle) = Engine::new(SR);
+    handle
+        .send(EngineCommand::Preview(Some(test_sample())))
+        .unwrap();
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    engine.process(&mut l, &mut r);
+    assert!(!engine.is_playing());
+    assert!(l[0] > 0.0 && r[0] < 0.0);
+}

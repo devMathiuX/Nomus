@@ -1,0 +1,205 @@
+//! One-shot sample playback.
+
+use std::sync::Arc;
+
+/// Decoded stereo audio at the engine sample rate.
+///
+/// Samples are shared between the UI (which owns a cache keeping every loaded sample alive
+/// for the session) and the audio thread through [`Arc`], so the audio thread only ever
+/// clones or drops a reference and never frees the buffers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SampleData {
+    /// Left channel.
+    pub left: Vec<f32>,
+    /// Right channel (same length as `left`; a copy of it for mono files).
+    pub right: Vec<f32>,
+    /// Sample rate the data is stored at.
+    pub sample_rate: u32,
+}
+
+impl SampleData {
+    /// Length in frames.
+    pub fn len(&self) -> usize {
+        self.left.len().min(self.right.len())
+    }
+
+    /// `true` when there is no audio.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Duration in seconds.
+    pub fn seconds(&self) -> f32 {
+        if self.sample_rate == 0 {
+            0.0
+        } else {
+            self.len() as f32 / self.sample_rate as f32
+        }
+    }
+}
+
+/// Frames used to fade out the previous hit when a sample is retriggered (≈1.3 ms at 48 kHz).
+const DECLICK: u32 = 64;
+
+/// A one-shot sampler voice.
+///
+/// Retriggering restarts the sample and crossfades the previous hit out over a few
+/// milliseconds so it never clicks.
+#[derive(Debug, Clone, Default)]
+pub struct SamplerVoice {
+    sample: Option<Arc<SampleData>>,
+    pos: usize,
+    gain: f32,
+    playing: bool,
+    tail_pos: usize,
+    tail_gain: f32,
+    tail_left: u32,
+}
+
+impl SamplerVoice {
+    /// A voice that plays `sample`.
+    pub fn new(sample: Option<Arc<SampleData>>) -> Self {
+        Self {
+            sample,
+            ..Self::default()
+        }
+    }
+
+    /// The sample this voice plays.
+    pub fn sample(&self) -> Option<&Arc<SampleData>> {
+        self.sample.as_ref()
+    }
+
+    /// Replaces the sample. Stops playback if it actually changed.
+    pub fn set_sample(&mut self, sample: Option<Arc<SampleData>>) {
+        let same = match (&self.sample, &sample) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.sample = sample;
+            self.playing = false;
+            self.tail_left = 0;
+        }
+    }
+
+    /// Starts the sample from the beginning at `velocity` (`0.0..=1.0`).
+    pub fn trigger(&mut self, velocity: f32) {
+        if self.playing {
+            self.tail_pos = self.pos;
+            self.tail_gain = self.gain;
+            self.tail_left = DECLICK;
+        }
+        self.pos = 0;
+        self.gain = velocity.clamp(0.0, 1.0);
+        self.playing = true;
+    }
+
+    /// Stops immediately (with the declick fade).
+    pub fn stop(&mut self) {
+        if self.playing {
+            self.tail_pos = self.pos;
+            self.tail_gain = self.gain;
+            self.tail_left = DECLICK;
+            self.playing = false;
+        }
+    }
+
+    /// `true` while producing sound.
+    pub fn is_active(&self) -> bool {
+        self.playing || self.tail_left > 0
+    }
+
+    /// Next stereo frame.
+    #[inline]
+    pub fn next_frame(&mut self) -> (f32, f32) {
+        let Some(s) = self.sample.as_deref() else {
+            return (0.0, 0.0);
+        };
+        let len = s.len();
+        let (mut l, mut r) = (0.0, 0.0);
+        if self.playing {
+            if self.pos < len {
+                l = s.left[self.pos] * self.gain;
+                r = s.right[self.pos] * self.gain;
+                self.pos += 1;
+            } else {
+                self.playing = false;
+            }
+        }
+        if self.tail_left > 0 {
+            if self.tail_pos < len {
+                let g = self.tail_gain * self.tail_left as f32 / DECLICK as f32;
+                l += s.left[self.tail_pos] * g;
+                r += s.right[self.tail_pos] * g;
+                self.tail_pos += 1;
+                self.tail_left -= 1;
+            } else {
+                self.tail_left = 0;
+            }
+        }
+        (l, r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ramp(n: usize) -> Arc<SampleData> {
+        let v: Vec<f32> = (0..n).map(|i| (i + 1) as f32).collect();
+        Arc::new(SampleData {
+            left: v.clone(),
+            right: v,
+            sample_rate: 48_000,
+        })
+    }
+
+    #[test]
+    fn plays_once_then_stops() {
+        let mut v = SamplerVoice::new(Some(ramp(4)));
+        assert_eq!(v.next_frame(), (0.0, 0.0));
+        v.trigger(1.0);
+        let out: Vec<f32> = (0..6).map(|_| v.next_frame().0).collect();
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+        assert!(!v.is_active());
+    }
+
+    #[test]
+    fn velocity_scales() {
+        let mut v = SamplerVoice::new(Some(ramp(2)));
+        v.trigger(0.5);
+        assert_eq!(v.next_frame(), (0.5, 0.5));
+    }
+
+    #[test]
+    fn retrigger_crossfades_previous_hit() {
+        let mut v = SamplerVoice::new(Some(ramp(1000)));
+        v.trigger(1.0);
+        for _ in 0..100 {
+            v.next_frame();
+        }
+        v.trigger(1.0);
+        // New hit starts at 1.0, tail continues from frame 101 at full gain.
+        let (l, _) = v.next_frame();
+        assert!((l - (1.0 + 101.0)).abs() < 1e-3, "{l}");
+        for _ in 0..DECLICK {
+            v.next_frame();
+        }
+        // Tail has finished: only the new hit remains.
+        let (l, _) = v.next_frame();
+        assert!((l - (DECLICK as f32 + 2.0)).abs() < 1e-3, "{l}");
+    }
+
+    #[test]
+    fn same_sample_keeps_playing() {
+        let s = ramp(10);
+        let mut v = SamplerVoice::new(Some(s.clone()));
+        v.trigger(1.0);
+        v.set_sample(Some(s));
+        assert!(v.is_active());
+        v.set_sample(Some(ramp(10)));
+        assert!(!v.is_active());
+    }
+}

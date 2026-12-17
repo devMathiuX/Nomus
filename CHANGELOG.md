@@ -28,6 +28,10 @@ All notable changes to this project are documented here. The format follows
 - Autosave every 30 s while there are unsaved edits, and crash recovery on next launch.
 - `cargo-fuzz` target for the project loader (`fuzz/`).
 - Per-step velocity: right-drag a lit step; the fill height shows velocity.
+- Sample decoding (WAV, AIFF, FLAC, Ogg Vorbis, MP3) with resampling to the engine rate,
+  a one-shot sampler voice with click-free retrigger, and an engine preview voice.
+- Sample browser: navigate folders, click a file to preview it, double-click (or
+  right-click) to add it to the Channel Rack as a sampler channel.
 - Swing knob, time-signature selector and metronome (`M`) with bar accent.
 - Tempo drags are one undo step per gesture.
 - Two-oscillator subtractive synth: 8 voices, PolyBLEP saw/square, triangle, sine,

@@ -11,8 +11,14 @@ authors.workspace = true
 [dependencies]
 nomus-engine.workspace = true
 cpal.workspace = true
+symphonia.workspace = true
+rubato.workspace = true
+nomus-dsp.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+hound.workspace = true
 
 [lints]
 workspace = true

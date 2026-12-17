@@ -31,6 +31,9 @@ rtrb = "0.4"
 cpal = "0.18"
 rfd = "0.18"
 directories = "6"
+symphonia = { version = "0.6", default-features = false, features = ["wav", "aiff", "pcm", "flac", "ogg", "vorbis", "mp3", "adpcm"] }
+rubato = "5"
+hound = "3"
 egui = { version = "0.38", default-features = false }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "wayland", "x11", "accesskit", "clipboard"] }
 proptest = "1"

@@ -11,4 +11,5 @@ mod shell;
 pub mod theme;
 pub mod widgets;
 
-pub use shell::{FileRequest, Shell, Tab};
+pub use nomus_engine::SampleData;
+pub use shell::{FileRequest, SampleBackend, Shell, Tab};
