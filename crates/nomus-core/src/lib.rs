@@ -1,0 +1,20 @@
+//! `nomus-core` is the single source of truth for a Nomus project.
+//!
+//! It contains the pure data model (project, channels, patterns, steps) and the
+//! [`Command`] type through which **every** edit flows. Each command, when applied,
+//! returns its exact inverse, which gives Nomus unlimited undo/redo via [`History`]
+//! and makes edits replayable in tests.
+//!
+//! This crate knows nothing about audio devices, threads or the UI.
+#![deny(missing_docs)]
+
+mod command;
+mod history;
+mod model;
+
+pub use command::{Command, CoreError};
+pub use history::History;
+pub use model::{
+    Channel, ChannelId, Color, DEFAULT_STEPS, DrumVoice, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM,
+    Pattern, PatternId, Project, Step, StepRow, TimeSignature,
+};

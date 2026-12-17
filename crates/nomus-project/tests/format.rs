@@ -1,0 +1,71 @@
+//! Serialization snapshots and round trips.
+
+use nomus_core::{Command, History, Project};
+use nomus_project::{FORMAT_VERSION, ProjectError, from_str, to_string};
+
+fn demo() -> Project {
+    let mut p = Project::with_default_kit();
+    "Snapshot".clone_into(&mut p.name);
+    let mut h = History::new();
+    let pat = p.patterns[0].id;
+    let kick = p.channels[0].id;
+    let hat = p.channels[2].id;
+    for i in [0, 4, 8, 12] {
+        {
+            let c = Command::toggle_step(&p, pat, kick, i).unwrap();
+            h.apply(&mut p, c)
+        }
+        .unwrap();
+    }
+    {
+        let c = Command::toggle_step(&p, pat, hat, 2).unwrap();
+        h.apply(&mut p, c)
+    }
+    .unwrap();
+    p
+}
+
+#[test]
+fn snapshot_current_format() {
+    insta::assert_snapshot!(to_string(&demo()).unwrap());
+}
+
+#[test]
+fn round_trip() {
+    let p = demo();
+    assert_eq!(from_str(&to_string(&p).unwrap()).unwrap(), p);
+}
+
+#[test]
+fn rejects_newer_versions() {
+    let text = to_string(&demo()).unwrap().replace(
+        &format!("format_version: {FORMAT_VERSION}"),
+        "format_version: 999",
+    );
+    assert!(matches!(
+        from_str(&text),
+        Err(ProjectError::TooNew { found: 999 })
+    ));
+}
+
+#[test]
+fn garbage_is_an_error_not_a_panic() {
+    for s in [
+        "",
+        "(",
+        "()",
+        "(format_version: 1)",
+        "[[[[[[[[[[",
+        "\u{0}",
+        "(format_version: -1)",
+    ] {
+        assert!(from_str(s).is_err(), "{s:?}");
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn never_panics(s in "\\PC*") {
+        let _ = from_str(&s);
+    }
+}
