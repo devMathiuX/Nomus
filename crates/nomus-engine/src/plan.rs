@@ -130,24 +130,7 @@ impl RenderPlan {
             .iter()
             .take(MAX_CHANNELS)
             .map(|ch| {
-                let voice = match &ch.instrument {
-                    Instrument::Drum(nomus_core::DrumVoice::Kick) => {
-                        PlanVoice::Drum(DrumKind::Kick)
-                    }
-                    Instrument::Drum(nomus_core::DrumVoice::Snare) => {
-                        PlanVoice::Drum(DrumKind::Snare)
-                    }
-                    Instrument::Drum(nomus_core::DrumVoice::Hat) => PlanVoice::Drum(DrumKind::Hat),
-                    Instrument::Synth(p) => PlanVoice::Synth(synth_settings(p)),
-                    Instrument::Sampler { path } => PlanVoice::Sampler(samples(path)),
-                };
-                let gain = if project.is_audible(ch) {
-                    ch.volume
-                } else {
-                    0.0
-                };
-                // Constant-power pan law.
-                let angle = (ch.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+                let (voice, gain_l, gain_r) = channel_base(project, ch, samples);
                 let steps = (0..pat.length)
                     .map(|i| {
                         let s = pat.step(ch.id, i);
@@ -172,10 +155,10 @@ impl RenderPlan {
                     .collect();
                 PlanChannel {
                     voice,
-                    notes,
-                    gain_l: gain * angle.cos() * std::f32::consts::SQRT_2,
-                    gain_r: gain * angle.sin() * std::f32::consts::SQRT_2,
+                    gain_l,
+                    gain_r,
                     steps,
+                    notes,
                 }
             })
             .collect();
@@ -183,6 +166,144 @@ impl RenderPlan {
             bpm: project.bpm,
             swing: project.swing,
             length: pat.length,
+            beats_per_bar: project.time_signature.numerator.max(1),
+            channels,
+        }
+    }
+}
+
+/// Voice and pan-law gains of a project channel.
+fn channel_base(
+    project: &Project,
+    ch: &nomus_core::Channel,
+    samples: &dyn Fn(&str) -> Option<Arc<SampleData>>,
+) -> (PlanVoice, f32, f32) {
+    let voice = match &ch.instrument {
+        Instrument::Drum(nomus_core::DrumVoice::Kick) => PlanVoice::Drum(DrumKind::Kick),
+        Instrument::Drum(nomus_core::DrumVoice::Snare) => PlanVoice::Drum(DrumKind::Snare),
+        Instrument::Drum(nomus_core::DrumVoice::Hat) => PlanVoice::Drum(DrumKind::Hat),
+        Instrument::Synth(p) => PlanVoice::Synth(synth_settings(p)),
+        Instrument::Sampler { path } => PlanVoice::Sampler(samples(path)),
+    };
+    let gain = if project.is_audible(ch) {
+        ch.volume
+    } else {
+        0.0
+    };
+    // Constant-power pan law, unity at centre.
+    let angle = (ch.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+    (
+        voice,
+        gain * angle.cos() * std::f32::consts::SQRT_2,
+        gain * angle.sin() * std::f32::consts::SQRT_2,
+    )
+}
+
+/// Longest song the engine plays, in steps (the plan length is a `u16`).
+pub const MAX_SONG_STEPS: u32 = u16::MAX as u32;
+
+impl RenderPlan {
+    /// Compiles the Playlist into one flat plan: every pattern clip is unrolled into the
+    /// channels' step and note lists, and every audio clip becomes an extra one-shot
+    /// sampler channel. The plan covers the loop region if one is set, otherwise the
+    /// whole song, so the engine plays a song exactly like a (long) pattern.
+    ///
+    /// Overlapping clips on the same channel merge (louder step wins). Notes are cut at
+    /// their clip's end. Audio clips play their whole file from the clip start.
+    pub fn compile_song(
+        project: &Project,
+        samples: &dyn Fn(&str) -> Option<Arc<SampleData>>,
+    ) -> Self {
+        let (from, to) = project
+            .playlist
+            .loop_region
+            .unwrap_or((0, project.song_length()));
+        let to = to.min(from.saturating_add(MAX_SONG_STEPS)).max(from + 1);
+        let len = to - from;
+        let tick = |step: u32| u64::from(step) * u64::from(TICKS_PER_STEP);
+        let mut channels: Vec<PlanChannel> = project
+            .channels
+            .iter()
+            .take(MAX_CHANNELS)
+            .map(|ch| {
+                let (voice, gain_l, gain_r) = channel_base(project, ch, samples);
+                PlanChannel {
+                    voice,
+                    gain_l,
+                    gain_r,
+                    steps: vec![0.0; len as usize],
+                    notes: Vec::new(),
+                }
+            })
+            .collect();
+        for clip in &project.playlist.clips {
+            if clip.end() <= from || clip.start >= to {
+                continue;
+            }
+            match &clip.source {
+                nomus_core::ClipSource::Pattern(id) => {
+                    let Some(pat) = project.pattern(*id) else {
+                        continue;
+                    };
+                    let plen = u32::from(pat.length.max(1));
+                    for (ch, out) in project.channels.iter().zip(channels.iter_mut()) {
+                        if let Some(row) = pat.row(ch.id) {
+                            for s in clip.start.max(from)..clip.end().min(to) {
+                                let st = row.steps[((s - clip.start) % plen) as usize];
+                                if st.on {
+                                    let v = f32::from(st.velocity) / 127.0;
+                                    let slot = &mut out.steps[(s - from) as usize];
+                                    *slot = slot.max(v);
+                                }
+                            }
+                        }
+                        let notes = pat.notes(ch.id);
+                        if notes.is_empty() {
+                            continue;
+                        }
+                        let clip_end = tick(clip.end()).min(tick(to));
+                        let mut pass = clip.start;
+                        while pass < clip.end() && pass < to {
+                            for n in notes.iter().filter(|n| n.start < plen * TICKS_PER_STEP) {
+                                let start = tick(pass) + u64::from(n.start);
+                                if start < tick(from) || start >= clip_end {
+                                    continue;
+                                }
+                                let end = (start + u64::from(n.length)).min(clip_end);
+                                out.notes.push(PlanNote {
+                                    start: (start - tick(from)) as u32,
+                                    length: (end - start).max(1) as u32,
+                                    key: n.key,
+                                    velocity: f32::from(n.velocity) / 127.0,
+                                });
+                            }
+                            pass += plen;
+                        }
+                    }
+                }
+                nomus_core::ClipSource::Audio { path } => {
+                    if clip.start < from || channels.len() >= MAX_CHANNELS {
+                        continue;
+                    }
+                    let mut steps = vec![0.0; len as usize];
+                    steps[(clip.start - from) as usize] = 1.0;
+                    channels.push(PlanChannel {
+                        voice: PlanVoice::Sampler(samples(path)),
+                        gain_l: 1.0,
+                        gain_r: 1.0,
+                        steps,
+                        notes: Vec::new(),
+                    });
+                }
+            }
+        }
+        for ch in &mut channels {
+            ch.notes.sort_by_key(|n| (n.start, n.key));
+        }
+        Self {
+            bpm: project.bpm,
+            swing: project.swing,
+            length: len as u16,
             beats_per_bar: project.time_signature.numerator.max(1),
             channels,
         }

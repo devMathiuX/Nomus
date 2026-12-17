@@ -1,0 +1,576 @@
+//! The Playlist: pattern and audio clips on tracks, a loop region, and the
+//! pattern/song transport mode.
+//!
+//! Clip gestures preview by applying [`Command::SetClips`] directly and commit one history
+//! entry on release, like the Piano Roll.
+
+use egui::{Align2, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, Ui};
+use egui::{pos2, vec2};
+use nomus_core::{Clip, ClipSource, Command, PLAYLIST_TRACKS};
+use nomus_engine::RenderPlan;
+
+use super::Shell;
+
+/// Track row height.
+const TRACK_H: f32 = 34.0;
+/// Track header width.
+const HEADER_W: f32 = 64.0;
+/// Ruler height.
+const RULER_H: f32 = 22.0;
+/// Resize grab zone at a clip's right edge.
+const EDGE: f32 = 6.0;
+/// Empty bars shown after the song end, for room to drop clips.
+const SPARE_BARS: u32 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragKind {
+    Move,
+    Resize,
+    Loop,
+}
+
+#[derive(Debug, Clone)]
+struct Drag {
+    kind: DragKind,
+    original: Vec<Clip>,
+    index: usize,
+    origin: Pos2,
+}
+
+#[derive(Debug)]
+pub(super) struct PlaylistState {
+    /// Width of one step in points (zoom).
+    step_w: f32,
+    /// Snap in steps (a bar by default; 0 = use the bar length).
+    snap_beats: bool,
+    drag: Option<Drag>,
+}
+
+impl Default for PlaylistState {
+    fn default() -> Self {
+        Self {
+            step_w: 8.0,
+            snap_beats: false,
+            drag: None,
+        }
+    }
+}
+
+fn hit(clips: &[Clip], visible: &[bool], step_w: f32, p: Pos2) -> Option<(usize, bool)> {
+    clips.iter().enumerate().rev().find_map(|(i, c)| {
+        if !visible[i] {
+            return None;
+        }
+        let r = clip_rect(c, step_w);
+        r.contains(p).then(|| (i, p.x >= r.right() - EDGE))
+    })
+}
+
+fn clip_rect(c: &Clip, step_w: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(
+            HEADER_W + c.start as f32 * step_w,
+            RULER_H + f32::from(c.track) * TRACK_H + 2.0,
+        ),
+        pos2(
+            HEADER_W + c.end() as f32 * step_w,
+            RULER_H + f32::from(c.track + 1) * TRACK_H - 2.0,
+        ),
+    )
+}
+
+impl Shell {
+    /// The plan for the current transport mode, with samples resolved.
+    pub(super) fn current_plan(&mut self) -> RenderPlan {
+        let samples = self.sample_lookup();
+        let lookup = |path: &str| samples.get(path).cloned();
+        if self.song_mode {
+            RenderPlan::compile_song(&self.project, &lookup)
+        } else {
+            RenderPlan::compile_with(&self.project, self.pattern, &lookup)
+        }
+    }
+
+    fn set_song_mode(&mut self, song: bool) {
+        if song != self.song_mode {
+            self.song_mode = song;
+            self.plan_dirty = true;
+        }
+    }
+
+    /// Pattern / song switch in the top bar (`L` toggles).
+    pub(super) fn mode_toggle(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let toggle = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::L));
+        let mut song = self.song_mode ^ toggle;
+        egui::Frame::new()
+            .fill(p.bg_raised)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(2.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.horizontal(|ui| {
+                    for (label, value) in [("PAT", false), ("SONG", true)] {
+                        let on = song == value;
+                        let text = RichText::new(label).size(11.0).color(if on {
+                            p.bg_base
+                        } else {
+                            p.text_muted
+                        });
+                        let b = egui::Button::new(text)
+                            .fill(if on { p.accent_pulse } else { p.bg_raised })
+                            .min_size(vec2(40.0, 20.0));
+                        if ui
+                            .add(b)
+                            .on_hover_text("Play the pattern or the Playlist (L)")
+                            .clicked()
+                        {
+                            song = value;
+                        }
+                    }
+                });
+            });
+        self.set_song_mode(song);
+    }
+
+    fn snap_steps(&self) -> u32 {
+        if self.playlist.snap_beats {
+            4
+        } else {
+            u32::from(self.project.time_signature.numerator.max(1)) * 4
+        }
+    }
+
+    fn preview_clips(&mut self, clips: Vec<Clip>) {
+        let _ = Command::SetClips(clips).apply(&mut self.project);
+        self.plan_dirty = true;
+    }
+
+    /// The Playlist tab.
+    pub(super) fn playlist(&mut self, ui: &mut Ui, beat: f64) {
+        let p = self.palette;
+        let clips = self.project.playlist.clips.clone();
+        let visible: Vec<bool> = clips
+            .iter()
+            .map(|c| match &c.source {
+                ClipSource::Pattern(id) => self.project.pattern(*id).is_some(),
+                ClipSource::Audio { .. } => true,
+            })
+            .collect();
+        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let song_len = self.project.song_length();
+        ui.horizontal(|ui| {
+            let name = self
+                .project
+                .pattern(self.pattern)
+                .map(|x| x.name.clone())
+                .unwrap_or_default();
+            ui.label(RichText::new(format!("Click to place: {name}")).color(p.text_muted));
+            ui.add_space(12.0);
+            ui.label(RichText::new("SNAP").size(11.0).color(p.text_muted));
+            ui.selectable_value(&mut self.playlist.snap_beats, false, "Bar");
+            ui.selectable_value(&mut self.playlist.snap_beats, true, "Beat");
+            ui.add_space(12.0);
+            ui.label(RichText::new("ZOOM").size(11.0).color(p.text_muted));
+            ui.add(egui::Slider::new(&mut self.playlist.step_w, 3.0..=24.0).show_value(false));
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new(format!("{} bars", song_len / bar))
+                    .color(p.text_muted)
+                    .monospace(),
+            );
+            if let Some(selected) = self.selected_sample().map(std::path::Path::to_path_buf) {
+                let file = selected
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if ui
+                    .button(format!("Add audio clip: {file}"))
+                    .on_hover_text("Places the file selected in the browser at the song end")
+                    .clicked()
+                {
+                    let track = (0..PLAYLIST_TRACKS)
+                        .find(|t| !clips.iter().any(|c| c.track == *t))
+                        .unwrap_or(0);
+                    let mut out = clips.clone();
+                    out.push(Clip {
+                        track,
+                        start: if clips.is_empty() { 0 } else { song_len },
+                        length: bar,
+                        source: ClipSource::Audio {
+                            path: selected.to_string_lossy().into_owned(),
+                        },
+                    });
+                    self.edit(Command::SetClips(out));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let total_steps = song_len + SPARE_BARS * bar;
+        let step_w = self.playlist.step_w;
+        let content = vec2(
+            HEADER_W + total_steps as f32 * step_w,
+            RULER_H + f32::from(PLAYLIST_TRACKS) * TRACK_H,
+        );
+        let playhead = (self.transport.playing && self.song_mode).then(|| {
+            let (from, to) = self.project.playlist.loop_region.unwrap_or((0, song_len));
+            let steps = (beat * 4.0).rem_euclid(f64::from(to.saturating_sub(from).max(1)));
+            HEADER_W + (f64::from(from) + steps) as f32 * step_w
+        });
+        egui::ScrollArea::both()
+            .id_salt("playlist")
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                self.playlist_canvas(ui, viewport, content, &clips, &visible, playhead);
+            });
+    }
+
+    #[allow(clippy::too_many_lines)] // one painter pass: ruler, tracks, clips, gestures
+    fn playlist_canvas(
+        &mut self,
+        ui: &mut Ui,
+        viewport: Rect,
+        content: egui::Vec2,
+        clips: &[Clip],
+        visible: &[bool],
+        playhead: Option<f32>,
+    ) {
+        let p = self.palette;
+        let step_w = self.playlist.step_w;
+        let (resp, painter) = ui.allocate_painter(content, Sense::click_and_drag());
+        let o = resp.rect.min.to_vec2();
+        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let snap = self.snap_steps();
+        let step_at = |x: f32| ((x - HEADER_W) / step_w).max(0.0) as u32;
+        let snapped = |x: f32| (step_at(x) + snap / 2) / snap * snap;
+        let floor_snapped = |x: f32| step_at(x) / snap * snap;
+
+        // Tracks and grid.
+        for t in 0..PLAYLIST_TRACKS {
+            let y = RULER_H + f32::from(t) * TRACK_H;
+            let fill = if t % 2 == 0 {
+                p.bg_surface
+            } else {
+                p.bg_base.gamma_multiply(0.6)
+            };
+            painter.rect_filled(
+                Rect::from_min_max(pos2(HEADER_W, y), pos2(content.x, y + TRACK_H)).translate(o),
+                CornerRadius::ZERO,
+                fill,
+            );
+        }
+        let first_bar = step_at(viewport.min.x) / bar;
+        let last_bar = step_at(viewport.max.x) / bar + 1;
+        for b in first_bar..=last_bar {
+            let x = HEADER_W + (b * bar) as f32 * step_w;
+            painter.line_segment(
+                [pos2(x, RULER_H) + o, pos2(x, content.y) + o],
+                Stroke::new(1.0, p.line_subtle),
+            );
+        }
+        // Ruler band (sticky) with the loop region.
+        let ruler = Rect::from_min_max(
+            pos2(viewport.min.x, viewport.min.y),
+            pos2(viewport.max.x, viewport.min.y + RULER_H),
+        );
+        painter.rect_filled(
+            ruler.translate(o),
+            CornerRadius::ZERO,
+            p.bg_raised.gamma_multiply(0.7),
+        );
+        let region = match &self.playlist.drag {
+            Some(d) if d.kind == DragKind::Loop => resp.interact_pointer_pos().map(|q| {
+                let q = q - o;
+                let (a, b) = (floor_snapped(d.origin.x), snapped(q.x));
+                (a.min(b), a.max(b))
+            }),
+            _ => self.project.playlist.loop_region,
+        };
+        if let Some((a, b)) = region {
+            let r = Rect::from_min_max(
+                pos2(HEADER_W + a as f32 * step_w, ruler.top()),
+                pos2(HEADER_W + b as f32 * step_w, ruler.bottom()),
+            );
+            painter.rect_filled(
+                r.translate(o),
+                CornerRadius::same(3),
+                p.accent_ion.gamma_multiply(0.35),
+            );
+            painter.rect_stroke(
+                r.translate(o),
+                CornerRadius::same(3),
+                Stroke::new(1.0, p.accent_ion),
+                egui::StrokeKind::Inside,
+            );
+        }
+        for b in first_bar..=last_bar {
+            let x = HEADER_W + (b * bar) as f32 * step_w;
+            painter.text(
+                pos2(x + 3.0, viewport.min.y + RULER_H / 2.0) + o,
+                Align2::LEFT_CENTER,
+                format!("{}", b + 1),
+                FontId::monospace(10.0),
+                p.text_muted,
+            );
+        }
+
+        // Gestures (content coordinates).
+        let pointer = resp.interact_pointer_pos().map(|q| q - o);
+        let in_ruler = |q: Pos2| q.y < viewport.min.y + RULER_H;
+        let in_header = |q: Pos2| q.x < viewport.min.x + HEADER_W;
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(press) = ui.input(|i| i.pointer.press_origin()).map(|q| q - o)
+        {
+            if in_ruler(press) {
+                self.playlist.drag = Some(Drag {
+                    kind: DragKind::Loop,
+                    original: clips.to_vec(),
+                    index: 0,
+                    origin: press,
+                });
+            } else if let Some((i, edge)) = hit(clips, visible, step_w, press) {
+                self.playlist.drag = Some(Drag {
+                    kind: if edge {
+                        DragKind::Resize
+                    } else {
+                        DragKind::Move
+                    },
+                    original: clips.to_vec(),
+                    index: i,
+                    origin: press,
+                });
+            }
+        }
+        if let (Some(d), Some(q)) = (self.playlist.drag.clone(), pointer)
+            && d.kind != DragKind::Loop
+        {
+            let moved = drag_result(&d, q, step_w, snap);
+            if moved != clips {
+                self.preview_clips(moved);
+            }
+        }
+        if resp.drag_stopped()
+            && let Some(d) = self.playlist.drag.take()
+        {
+            if d.kind == DragKind::Loop {
+                if let Some((a, b)) = region
+                    && a < b
+                {
+                    self.edit(Command::SetLoopRegion(Some((a, b))));
+                }
+            } else {
+                let moved = clips.to_vec();
+                self.preview_clips(d.original.clone());
+                if moved != d.original {
+                    self.edit(Command::SetClips(moved));
+                }
+            }
+        }
+        if resp.clicked()
+            && let Some(q) = pointer
+            && !in_ruler(q)
+            && !in_header(q)
+            && hit(clips, visible, step_w, q).is_none()
+            && self.project.pattern(self.pattern).is_some()
+        {
+            let track = ((q.y - RULER_H) / TRACK_H)
+                .floor()
+                .clamp(0.0, f32::from(PLAYLIST_TRACKS - 1)) as u16;
+            let length = self
+                .project
+                .pattern(self.pattern)
+                .map_or(bar, |x| u32::from(x.length));
+            let mut out = clips.to_vec();
+            out.push(Clip {
+                track,
+                start: floor_snapped(q.x),
+                length,
+                source: ClipSource::Pattern(self.pattern),
+            });
+            self.edit(Command::SetClips(out));
+        }
+        if resp.secondary_clicked()
+            && let Some(q) = pointer
+        {
+            if in_ruler(q) {
+                if self.project.playlist.loop_region.is_some() {
+                    self.edit(Command::SetLoopRegion(None));
+                }
+            } else if let Some((i, _)) = hit(clips, visible, step_w, q) {
+                let mut out = clips.to_vec();
+                out.remove(i);
+                self.edit(Command::SetClips(out));
+            }
+        }
+
+        // Clips.
+        let painter = painter.with_clip_rect(
+            Rect::from_min_max(
+                pos2(viewport.min.x + HEADER_W, viewport.min.y + RULER_H),
+                viewport.max,
+            )
+            .translate(o),
+        );
+        for (i, c) in clips.iter().enumerate() {
+            if !visible[i] {
+                continue;
+            }
+            let r = clip_rect(c, step_w);
+            if !r.intersects(viewport) {
+                continue;
+            }
+            let (color, label) = match &c.source {
+                ClipSource::Pattern(id) => {
+                    let pat = self.project.pattern(*id);
+                    let col = pat.map_or(p.accent_pulse, |x| {
+                        egui::Color32::from_rgb(x.color.0, x.color.1, x.color.2)
+                    });
+                    (col, pat.map(|x| x.name.clone()).unwrap_or_default())
+                }
+                ClipSource::Audio { path } => (
+                    p.accent_ion,
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                ),
+            };
+            painter.rect_filled(
+                r.translate(o),
+                CornerRadius::same(4),
+                color.gamma_multiply(0.35),
+            );
+            painter.rect_stroke(
+                r.translate(o),
+                CornerRadius::same(4),
+                Stroke::new(1.0, color),
+                egui::StrokeKind::Inside,
+            );
+            // Pattern repeats.
+            if let ClipSource::Pattern(id) = &c.source
+                && let Some(pat) = self.project.pattern(*id)
+            {
+                let plen = u32::from(pat.length.max(1));
+                let mut s = c.start + plen;
+                while s < c.end() {
+                    let x = HEADER_W + s as f32 * step_w;
+                    painter.line_segment(
+                        [pos2(x, r.top() + 4.0) + o, pos2(x, r.bottom() - 4.0) + o],
+                        Stroke::new(1.0, color.gamma_multiply(0.6)),
+                    );
+                    s += plen;
+                }
+            }
+            painter.text(
+                pos2(r.left() + 5.0, r.top() + 3.0) + o,
+                Align2::LEFT_TOP,
+                label,
+                FontId::proportional(11.0),
+                p.text_primary,
+            );
+        }
+        if let Some(x) = playhead {
+            painter.line_segment(
+                [pos2(x, viewport.min.y) + o, pos2(x, viewport.max.y) + o],
+                Stroke::new(1.5, p.accent_pulse),
+            );
+        }
+
+        // Sticky track headers.
+        for t in 0..PLAYLIST_TRACKS {
+            let y = RULER_H + f32::from(t) * TRACK_H;
+            let r =
+                Rect::from_min_size(pos2(viewport.min.x, y), vec2(HEADER_W - 2.0, TRACK_H - 1.0));
+            ui.painter()
+                .rect_filled(r.translate(o), CornerRadius::ZERO, p.bg_raised);
+            ui.painter().text(
+                pos2(r.left() + 6.0, r.center().y) + o,
+                Align2::LEFT_CENTER,
+                format!("Track {}", t + 1),
+                FontId::proportional(11.0),
+                p.text_muted,
+            );
+        }
+        if let Some(q) = resp.hover_pos().map(|q| q - o)
+            && let Some((_, true)) = hit(clips, visible, step_w, q)
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+    }
+}
+
+/// The clip list a move or resize produces when the pointer is at `q`.
+fn drag_result(d: &Drag, q: Pos2, step_w: f32, snap: u32) -> Vec<Clip> {
+    let mut out = d.original.clone();
+    let Some(c) = out.get_mut(d.index) else {
+        return out;
+    };
+    let delta = ((q.x - d.origin.x) / step_w).round() as i64;
+    let snap = i64::from(snap.max(1));
+    let round = |v: i64| ((v + snap / 2).div_euclid(snap)) * snap;
+    match d.kind {
+        DragKind::Move => {
+            c.start = round(i64::from(c.start) + delta).max(0) as u32;
+            let dt = ((q.y - d.origin.y) / TRACK_H).round() as i64;
+            c.track = (i64::from(c.track) + dt).clamp(0, i64::from(PLAYLIST_TRACKS - 1)) as u16;
+        }
+        DragKind::Resize => {
+            let end = round(i64::from(c.end()) + delta);
+            c.length = (end - i64::from(c.start)).max(snap) as u32;
+        }
+        DragKind::Loop => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nomus_core::PatternId;
+
+    fn clip(start: u32, length: u32) -> Clip {
+        Clip {
+            track: 1,
+            start,
+            length,
+            source: ClipSource::Pattern(PatternId(0)),
+        }
+    }
+
+    #[test]
+    fn move_snaps_to_bars_and_changes_track() {
+        let d = Drag {
+            kind: DragKind::Move,
+            original: vec![clip(16, 16)],
+            index: 0,
+            origin: pos2(HEADER_W + 20.0 * 8.0, RULER_H + TRACK_H * 1.5),
+        };
+        let q = pos2(HEADER_W + 30.0 * 8.0, RULER_H + TRACK_H * 3.5);
+        let out = drag_result(&d, q, 8.0, 16);
+        assert_eq!((out[0].start, out[0].track), (32, 3));
+    }
+
+    #[test]
+    fn resize_keeps_one_snap_unit() {
+        let d = Drag {
+            kind: DragKind::Resize,
+            original: vec![clip(0, 32)],
+            index: 0,
+            origin: pos2(HEADER_W + 32.0 * 8.0, RULER_H + 5.0),
+        };
+        let out = drag_result(&d, pos2(0.0, RULER_H + 5.0), 8.0, 16);
+        assert_eq!(out[0].length, 16);
+        let out = drag_result(&d, pos2(HEADER_W + 60.0 * 8.0, RULER_H), 8.0, 16);
+        assert_eq!(out[0].length, 64);
+    }
+
+    #[test]
+    fn hit_respects_visibility_and_edges() {
+        let clips = [clip(0, 16)];
+        let mid = pos2(HEADER_W + 8.0 * 8.0, RULER_H + TRACK_H * 1.5);
+        let edge = pos2(HEADER_W + 16.0 * 8.0 - 2.0, RULER_H + TRACK_H * 1.5);
+        assert_eq!(hit(&clips, &[true], 8.0, mid), Some((0, false)));
+        assert_eq!(hit(&clips, &[true], 8.0, edge), Some((0, true)));
+        assert_eq!(hit(&clips, &[false], 8.0, mid), None);
+    }
+}

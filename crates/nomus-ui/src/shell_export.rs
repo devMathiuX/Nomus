@@ -36,7 +36,7 @@ impl ExportFormat {
 pub struct ExportSettings {
     /// Sample format.
     pub format: ExportFormat,
-    /// How many times the current pattern plays.
+    /// How many times the plan plays (always 1 for a song export).
     pub loops: u32,
 }
 
@@ -56,12 +56,10 @@ pub(super) struct ExportState {
 }
 
 impl Shell {
-    /// The render plan of the current pattern with samples resolved, for offline export.
+    /// The plan to export (song or current pattern, by transport mode), with samples
+    /// resolved.
     pub fn export_plan(&mut self) -> RenderPlan {
-        let samples = self.sample_lookup();
-        RenderPlan::compile_with(&self.project, self.pattern, &|path| {
-            samples.get(path).cloned()
-        })
+        self.current_plan()
     }
 
     pub(super) fn open_export(&mut self) {
@@ -89,6 +87,7 @@ impl Shell {
         let p = self.palette;
         let mut open = true;
         let mut go = false;
+        let song = self.song_mode;
         let settings = &mut self.export.settings;
         egui::Window::new("Export WAV")
             .open(&mut open)
@@ -96,10 +95,12 @@ impl Shell {
             .collapsible(false)
             .default_pos(ui.ctx().content_rect().center() - vec2(140.0, 80.0))
             .show(ui.ctx(), |ui| {
-                ui.label(
-                    RichText::new("Renders the current pattern, then a 2 s release tail.")
-                        .color(p.text_muted),
-                );
+                let what = if song {
+                    "Renders the song (or its loop region), then a 2 s release tail."
+                } else {
+                    "Renders the current pattern, then a 2 s release tail."
+                };
+                ui.label(RichText::new(what).color(p.text_muted));
                 ui.add_space(6.0);
                 egui::Grid::new("export_grid")
                     .num_columns(2)
@@ -114,9 +115,11 @@ impl Shell {
                                 }
                             });
                         ui.end_row();
-                        ui.label("Loops");
-                        ui.add(egui::DragValue::new(&mut settings.loops).range(1..=64));
-                        ui.end_row();
+                        if !song {
+                            ui.label("Loops");
+                            ui.add(egui::DragValue::new(&mut settings.loops).range(1..=64));
+                            ui.end_row();
+                        }
                     });
                 ui.add_space(8.0);
                 if ui.button("Export…").clicked() {
@@ -124,7 +127,11 @@ impl Shell {
                 }
             });
         if go {
-            self.files.request = Some(FileRequest::Export(self.export.settings));
+            let mut settings = self.export.settings;
+            if song {
+                settings.loops = 1;
+            }
+            self.files.request = Some(FileRequest::Export(settings));
             open = false;
         }
         self.export.open = open;

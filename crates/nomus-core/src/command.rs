@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{
-    Channel, ChannelId, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, Note, NoteRow, Pattern,
-    PatternId, Project, Step, StepRow, TimeSignature, normalize_notes,
+    Channel, ChannelId, Clip, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, Note, NoteRow,
+    Pattern, PatternId, Project, Step, StepRow, TimeSignature, normalize_clips, normalize_notes,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -25,6 +25,9 @@ pub enum CoreError {
     /// A channel or pattern with this id already exists.
     #[error("id {0} is already in use")]
     DuplicateId(u32),
+    /// A range's start is not before its end.
+    #[error("range start must be before its end")]
+    InvalidRange,
     /// A numeric argument was NaN or infinite.
     #[error("value is not a finite number")]
     NotFinite,
@@ -124,6 +127,10 @@ pub enum Command {
         /// The new notes (empty removes the row).
         notes: Vec<Note>,
     },
+    /// Replace all Playlist clips (normalized: sorted, clamped, exact duplicates removed).
+    SetClips(Vec<Clip>),
+    /// Set or clear the Playlist loop region (`start < end`, in steps).
+    SetLoopRegion(Option<(u32, u32)>),
     /// Remove a channel and all its step rows and notes.
     RemoveChannel {
         /// Channel to remove.
@@ -477,6 +484,18 @@ impl Command {
                     rows,
                     notes,
                 }
+            }
+            Self::SetClips(mut clips) => {
+                normalize_clips(&mut clips);
+                Self::SetClips(std::mem::replace(&mut project.playlist.clips, clips))
+            }
+            Self::SetLoopRegion(region) => {
+                if let Some((a, b)) = region
+                    && a >= b
+                {
+                    return Err(CoreError::InvalidRange);
+                }
+                Self::SetLoopRegion(std::mem::replace(&mut project.playlist.loop_region, region))
             }
             Self::SetNotes {
                 pattern,

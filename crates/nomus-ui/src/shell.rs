@@ -6,7 +6,7 @@ use egui::{
     Align2, CornerRadius, FontId, Key, KeyboardShortcut, Modifiers, RichText, Stroke, Ui, vec2,
 };
 use nomus_core::{Command, History, PatternId, Project};
-use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, RenderPlan};
+use nomus_engine::{EngineCommand, EngineEvent, EngineHandle};
 
 pub use file::FileRequest;
 
@@ -35,6 +35,9 @@ mod export;
 
 #[path = "shell_piano_roll.rs"]
 mod piano_roll;
+
+#[path = "shell_playlist.rs"]
+mod playlist;
 
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
@@ -195,6 +198,8 @@ pub struct Shell {
     about_open: bool,
     reduce_motion: bool,
     metronome: bool,
+    /// Transport plays the Playlist (song) instead of the current pattern.
+    song_mode: bool,
     /// Tempo when the current BPM drag started (the whole drag is one undo step).
     bpm_drag_start: Option<f32>,
     transport: Transport,
@@ -211,6 +216,7 @@ pub struct Shell {
     browser: browser::BrowserState,
     export: export::ExportState,
     piano: piano_roll::PianoState,
+    playlist: playlist::PlaylistState,
 }
 
 impl Shell {
@@ -233,6 +239,7 @@ impl Shell {
             about_open: false,
             reduce_motion: false,
             metronome: false,
+            song_mode: false,
             bpm_drag_start: None,
             transport: Transport::default(),
             engine,
@@ -246,6 +253,7 @@ impl Shell {
             browser: browser::BrowserState::default(),
             export: export::ExportState::default(),
             piano: piano_roll::PianoState::default(),
+            playlist: playlist::PlaylistState::default(),
         }
     }
 
@@ -270,10 +278,7 @@ impl Shell {
         {
             return;
         }
-        let samples = self.sample_lookup();
-        let plan = RenderPlan::compile_with(&self.project, self.pattern, &|path| {
-            samples.get(path).cloned()
-        });
+        let plan = self.current_plan();
         self.send(EngineCommand::SetPlan(Box::new(plan)));
         self.plan_dirty = false;
         self.sent_revision = revision;
@@ -413,7 +418,8 @@ impl Shell {
                         match self.tab {
                             Tab::ChannelRack => self.channel_rack(ui, beat),
                             Tab::PianoRoll => self.piano_roll(ui, beat),
-                            other => self.placeholder(ui, other),
+                            Tab::Playlist => self.playlist(ui, beat),
+                            Tab::Mixer => self.placeholder(ui, Tab::Mixer),
                         }
                     });
             });
@@ -476,6 +482,7 @@ impl Shell {
                 self.metronome = !self.metronome;
                 self.send(EngineCommand::SetMetronome(self.metronome));
             }
+            self.mode_toggle(ui);
             ui.add_space(12.0);
 
             let mut bpm = self.project.bpm;
