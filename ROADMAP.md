@@ -15,7 +15,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] Versioned RON project format with validation and snapshot tests
 - [x] Release workflow (zip, dmg, AppImage/tar.gz); MSI installer tracked for v0.2
 
-## v0.1 "First Beat"
+## v0.1 "First Beat" (released as v0.1.0)
 
 - [x] Channel Rack / step sequencer (grid, per-step velocity, swing, mute/solo, volume/pan, extendable step count)
 - [x] Built-in instruments: sampler (one-shot), 2-osc subtractive synth, drum synth
