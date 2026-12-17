@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17 "First Beat"
+
 ### Added
 
 - Cargo workspace with `nomus-core`, `-engine`, `-dsp`, `-plugins`, `-io`, `-project`,
@@ -64,3 +66,6 @@ All notable changes to this project are documented here. The format follows
   resonant TPT state-variable low-pass, ADSR; instrument editor window with knobs.
 - "+ Add channel" menu (kick, snare, hat, synth) and "Delete channel" context menu.
 - Project format version 2 (synth parameters), with automatic migration of v1 files.
+
+[Unreleased]: https://github.com/devMathiuX/Nomus/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/devMathiuX/Nomus/releases/tag/v0.1.0
