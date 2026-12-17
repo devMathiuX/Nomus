@@ -140,3 +140,61 @@ fn audio_clips_become_one_shot_sampler_channels() {
     let hits: Vec<usize> = (0..16).filter(|&i| audio.steps[i] > 0.0).collect();
     assert_eq!(hits, [4]);
 }
+
+#[test]
+fn stems_split_the_mix_by_mixer_track() {
+    use nomus_engine::render_offline;
+    let mut p = Project::with_default_kit();
+    let pat = p.patterns[0].id;
+    let ids: Vec<_> = p.channels.iter().map(|c| c.id).collect();
+    for (ch, step) in [(ids[0], 0u16), (ids[1], 4), (ids[2], 8)] {
+        Command::toggle_step(&p, pat, ch, step)
+            .unwrap()
+            .apply(&mut p)
+            .unwrap();
+    }
+    // Kick and hat on insert 3, snare straight to the master.
+    for ch in [ids[0], ids[2]] {
+        Command::SetChannelInsert {
+            channel: ch,
+            insert: 3,
+        }
+        .apply(&mut p)
+        .unwrap();
+    }
+    let plan = RenderPlan::compile(&p, pat);
+    assert_eq!(plan.stem_tracks(), vec![0, 3]);
+    let render = |plan: RenderPlan| render_offline(plan, 48_000.0, 72_000, 256).0;
+    let mix = render(plan.clone());
+    let direct = render(plan.stem(0));
+    let insert = render(plan.stem(3));
+    assert!(
+        render(plan.stem(5)).iter().all(|v| *v == 0.0),
+        "unused track is silent"
+    );
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak(&direct) > 0.01 && peak(&insert) > 0.01);
+    // The direct stem holds only the snare (step 4, 0.5 s at 120 BPM): silent before it.
+    assert!(peak(&direct[..23_900]) < 1e-6);
+    assert!(peak(&direct[24_000..26_000]) > 0.01);
+    // The insert stem holds the hat (step 8, 1 s).
+    assert!(peak(&insert[48_000..50_000]) > 0.01);
+    // Without master processing in play, the stems sum back to the mix.
+    let err = mix
+        .iter()
+        .zip(direct.iter().zip(&insert))
+        .map(|(m, (a, b))| (m - a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(err < 1e-4, "stems sum to the mix (max error {err})");
+
+    // A muted insert drops out of the stem list.
+    let mut muted = p.mixer.inserts[2].clone();
+    muted.mute = true;
+    Command::SetMixerTrack {
+        index: 3,
+        track: muted,
+    }
+    .apply(&mut p)
+    .unwrap();
+    assert_eq!(RenderPlan::compile(&p, pat).stem_tracks(), vec![0]);
+}

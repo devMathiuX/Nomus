@@ -118,6 +118,56 @@ pub fn export(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
     Ok(left.len())
 }
 
+/// Exports one file per mixer track that receives audible channels (see
+/// [`RenderPlan::stem_tracks`]) into `dir`, named `"{base} - {nn} {name}.{ext}"` where
+/// `name_of` names each track. Returns the paths written, in track order.
+pub fn export_stems(
+    dir: &Path,
+    base: &str,
+    job: &ExportJob,
+    name_of: impl Fn(u8) -> String,
+) -> Result<Vec<PathBuf>, ExportError> {
+    let mut written = Vec::new();
+    for track in job.plan.stem_tracks() {
+        let file = format!(
+            "{} - {track:02} {}.{}",
+            sanitize(base),
+            sanitize(&name_of(track)),
+            job.container.extension()
+        );
+        let path = dir.join(file);
+        export(
+            &path,
+            &ExportJob {
+                plan: job.plan.stem(track),
+                ..job.clone()
+            },
+        )?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+/// Keeps a file-name part portable: letters, digits, space, `-` and `_`.
+fn sanitize(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let out = out.trim();
+    if out.is_empty() {
+        "untitled".to_owned()
+    } else {
+        out.to_owned()
+    }
+}
+
 /// [`export`] for a WAV job (kept for callers that only write WAV).
 pub fn export_wav(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
     export(

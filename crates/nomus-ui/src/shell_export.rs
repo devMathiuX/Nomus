@@ -55,6 +55,8 @@ pub struct ExportSettings {
     pub format: ExportFormat,
     /// How many times the plan plays (always 1 for a song export).
     pub loops: u32,
+    /// Write one file per mixer track into a folder instead of a single mixdown.
+    pub stems: bool,
 }
 
 impl Default for ExportSettings {
@@ -62,6 +64,7 @@ impl Default for ExportSettings {
         Self {
             format: ExportFormat::default(),
             loops: 4,
+            stems: false,
         }
     }
 }
@@ -137,6 +140,13 @@ impl Shell {
                             ui.add(egui::DragValue::new(&mut settings.loops).range(1..=64));
                             ui.end_row();
                         }
+                        ui.label("Stems");
+                        ui.checkbox(&mut settings.stems, "One file per mixer track")
+                            .on_hover_text(
+                                "Writes a file for every mixer track that has channels \
+                                 routed to it, into a folder you choose.",
+                            );
+                        ui.end_row();
                     });
                 ui.add_space(8.0);
                 if ui.button("Export…").clicked() {

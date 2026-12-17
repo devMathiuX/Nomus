@@ -125,11 +125,17 @@ impl NomusApp {
         } else {
             ("WAV audio", "wav")
         };
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(filter, &[ext])
-            .set_file_name(format!("{stem}.{ext}"))
-            .save_file()
-        else {
+        let target = if settings.stems {
+            rfd::FileDialog::new()
+                .set_title("Folder for the stems")
+                .pick_folder()
+        } else {
+            rfd::FileDialog::new()
+                .add_filter(filter, &[ext])
+                .set_file_name(format!("{stem}.{ext}"))
+                .save_file()
+        };
+        let Some(path) = target else {
             return;
         };
         let job = nomus_io::ExportJob {
@@ -148,6 +154,18 @@ impl NomusApp {
                 nomus_io::Container::Wav
             },
         };
+        if settings.stems {
+            let mixer = &self.shell.project.mixer;
+            let name_of = |t: u8| mixer.track(t).map_or_else(String::new, |m| m.name.clone());
+            match nomus_io::export_stems(&path, &stem, &job, name_of) {
+                Ok(files) => self.shell.notify(
+                    format!("Exported {} stems to {}", files.len(), path.display()),
+                    false,
+                ),
+                Err(e) => self.shell.notify(format!("Export failed: {e}"), true),
+            }
+            return;
+        }
         match nomus_io::export(&path, &job) {
             Ok(frames) => self.shell.notify(
                 format!(

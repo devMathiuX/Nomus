@@ -35,7 +35,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [ ] CLAP hosting (scan, load, GUI, state, parameter automation)
 - [ ] Automation clips
 - [ ] Audio recording
-- [ ] FLAC export, stem export — FLAC done
+- [x] FLAC export, stem export
 - [ ] Flatpak manifest
 
 ## v0.3 "Flow"

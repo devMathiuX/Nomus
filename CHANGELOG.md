@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - FLAC export (16-bit dithered or 24-bit) from the export dialog, renamed "Export audio".
+- Stem export: one file per mixer track that has channels routed to it, into a chosen
+  folder.
 
 ## [0.1.0] - 2026-12-17 "First Beat"
 
