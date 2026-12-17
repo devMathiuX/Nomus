@@ -543,3 +543,57 @@ fn effect_swaps_never_allocate_on_the_audio_thread() {
     assert!(meters > 0, "insert 1 meter moved");
     assert!(l.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn live_midi_plays_the_target_channel_without_allocating() {
+    use nomus_engine::MidiEvent;
+    let plan = synth_notes(&[]);
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut midi = handle.take_midi_input().expect("first take");
+    assert!(handle.take_midi_input().is_none(), "only one producer");
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::SetMidiTarget(Some(0))).unwrap();
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    let mut level = |engine: &mut Engine, blocks: usize| {
+        let mut peak = 0.0f32;
+        for _ in 0..blocks {
+            assert_no_alloc(|| engine.process(&mut l, &mut r));
+            peak = peak.max(l.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+        }
+        peak
+    };
+    assert_eq!(level(&mut engine, 4), 0.0, "silent before input");
+    midi.push(MidiEvent::NoteOn {
+        key: 60,
+        velocity: 100,
+    })
+    .unwrap();
+    midi.push(MidiEvent::NoteOn {
+        key: 64,
+        velocity: 100,
+    })
+    .unwrap();
+    assert!(level(&mut engine, 200) > 0.02, "held chord sounds");
+    assert!(
+        level(&mut engine, 200) > 0.02,
+        "and keeps sounding while held"
+    );
+    midi.push(MidiEvent::NoteOff { key: 60 }).unwrap();
+    midi.push(MidiEvent::NoteOff { key: 64 }).unwrap();
+    level(&mut engine, 40);
+    assert!(level(&mut engine, 20) < 1e-3, "released");
+    // Changing the target releases held notes.
+    midi.push(MidiEvent::NoteOn {
+        key: 67,
+        velocity: 100,
+    })
+    .unwrap();
+    level(&mut engine, 10);
+    handle.send(EngineCommand::SetMidiTarget(None)).unwrap();
+    level(&mut engine, 40);
+    assert!(
+        level(&mut engine, 20) < 1e-3,
+        "retargeting released the note"
+    );
+}
