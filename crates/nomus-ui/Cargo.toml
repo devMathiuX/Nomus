@@ -1,0 +1,16 @@
+[package]
+name = "nomus-ui"
+description = "Nomus user interface: theme, brand mark, widgets and panels (egui)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+nomus-core.workspace = true
+egui.workspace = true
+
+[lints]
+workspace = true

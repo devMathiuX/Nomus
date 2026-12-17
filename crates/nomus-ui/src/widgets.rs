@@ -1,0 +1,205 @@
+//! Small Nomus-styled widgets: minimal arc knobs, step cells and transport glyphs.
+
+use std::f32::consts::PI;
+
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2};
+
+use crate::theme::Palette;
+
+/// Outcome of interacting with a [`knob`] this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum KnobEdit {
+    /// Nothing happened.
+    None,
+    /// The value is being dragged; preview `value` without recording history.
+    Preview(f32),
+    /// The gesture finished: commit `to`, restoring `from` first so undo returns there.
+    Commit {
+        /// Value when the gesture started.
+        from: f32,
+        /// Final value.
+        to: f32,
+    },
+}
+
+/// A minimal 270° arc knob. Drag vertically to change; double-click resets to `default`.
+pub fn knob(
+    ui: &mut Ui,
+    palette: &Palette,
+    value: f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+    diameter: f32,
+) -> (Response, KnobEdit) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(diameter, diameter), Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    let id = response.id.with("start");
+    let mut edit = KnobEdit::None;
+    if response.drag_started() {
+        ui.data_mut(|d| d.insert_temp(id, value));
+    }
+    if response.dragged() {
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.2
+        } else {
+            1.0
+        };
+        let delta = -response.drag_delta().y * (hi - lo) / 150.0 * fine;
+        edit = KnobEdit::Preview((value + delta).clamp(lo, hi));
+    }
+    if response.drag_stopped() {
+        let from = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(value);
+        edit = KnobEdit::Commit { from, to: value };
+    }
+    if response.double_clicked() {
+        edit = KnobEdit::Commit {
+            from: value,
+            to: default,
+        };
+    }
+
+    let t = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
+    let c = rect.center();
+    let r = diameter * 0.5 - 2.0;
+    let start = 0.75 * PI; // 270° sweep from bottom-left to bottom-right.
+    let arc = |from: f32, to: f32| -> Vec<Pos2> {
+        let n = 24;
+        (0..=n)
+            .map(|i| {
+                let a = from + (to - from) * i as f32 / n as f32;
+                c + vec2(a.cos(), a.sin()) * r
+            })
+            .collect()
+    };
+    let painter = ui.painter();
+    let width = (diameter * 0.12).max(2.0);
+    painter.add(Shape::line(
+        arc(start, start + 1.5 * PI),
+        Stroke::new(width, palette.bg_raised),
+    ));
+    if t > 0.0 {
+        let color = if response.hovered() || response.dragged() {
+            palette.accent_pulse
+        } else {
+            palette.accent_pulse.gamma_multiply(0.85)
+        };
+        painter.add(Shape::line(
+            arc(start, start + 1.5 * PI * t),
+            Stroke::new(width, color),
+        ));
+    }
+    let a = start + 1.5 * PI * t;
+    painter.line_segment(
+        [c, c + vec2(a.cos(), a.sin()) * r * 0.6],
+        Stroke::new(1.5, palette.text_primary),
+    );
+    (response, edit)
+}
+
+/// A single step cell. `playing` highlights the playhead column.
+pub fn step_cell(
+    ui: &mut Ui,
+    palette: &Palette,
+    size: egui::Vec2,
+    on: bool,
+    velocity: u8,
+    group_alt: bool,
+    playhead: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    let off = if group_alt {
+        palette.bg_raised
+    } else {
+        palette.line_subtle.gamma_multiply(0.6)
+    };
+    let fill = if on {
+        let v = 0.45 + 0.55 * (f32::from(velocity) / 127.0);
+        palette.accent_pulse.gamma_multiply(v)
+    } else if response.hovered() {
+        palette.line_subtle
+    } else {
+        off
+    };
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    if playhead {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(4),
+            Stroke::new(1.5, palette.text_primary),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response
+}
+
+/// Transport glyphs, drawn as shapes so no icon font is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    /// ▶
+    Play,
+    /// ■
+    Stop,
+    /// ●
+    Record,
+}
+
+/// A square icon button drawing `glyph`; `active` fills it with the accent.
+pub fn glyph_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    glyph: Glyph,
+    active: bool,
+    size: f32,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let painter = ui.painter();
+    let bg = if response.hovered() {
+        palette.line_subtle
+    } else {
+        palette.bg_raised
+    };
+    painter.rect_filled(rect, CornerRadius::same(4), bg);
+    let fg = match (glyph, active) {
+        (Glyph::Record, true) => palette.state_clip,
+        (_, true) => palette.accent_pulse,
+        _ => palette.text_primary,
+    };
+    let inner = rect.shrink(size * 0.3);
+    match glyph {
+        Glyph::Play => {
+            let pts = vec![
+                inner.left_top(),
+                pos2(inner.right(), inner.center().y),
+                inner.left_bottom(),
+            ];
+            painter.add(Shape::convex_polygon(pts, fg, Stroke::NONE));
+        }
+        Glyph::Stop => {
+            painter.rect_filled(inner, CornerRadius::same(1), fg);
+        }
+        Glyph::Record => {
+            painter.circle_filled(inner.center(), inner.width() * 0.5, fg);
+        }
+    }
+    response
+}
+
+/// A small square toggle "LED" used for mute/solo indicators.
+pub fn led(ui: &mut Ui, on: bool, on_color: Color32, palette: &Palette, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let fill = if on {
+        on_color
+    } else if response.hovered() {
+        palette.line_subtle
+    } else {
+        palette.bg_raised
+    };
+    ui.painter().rect_filled(
+        Rect::from_center_size(rect.center(), vec2(size, size) * 0.8),
+        CornerRadius::same(2),
+        fill,
+    );
+    response
+}

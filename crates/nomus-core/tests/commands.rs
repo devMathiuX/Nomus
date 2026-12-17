@@ -1,0 +1,231 @@
+//! Every command must be exactly reversible.
+
+use nomus_core::{
+    Channel, ChannelId, Color, Command, CoreError, DrumVoice, History, Instrument, PatternId,
+    Project, Step, TimeSignature,
+};
+use proptest::prelude::*;
+
+/// An abstract edit that is turned into a concrete command against the current project.
+#[derive(Debug, Clone)]
+enum Op {
+    Bpm(f32),
+    Swing(f32),
+    TimeSig(u8, u8),
+    Toggle(usize, usize, u16),
+    Velocity(usize, usize, u16, u8),
+    Length(usize, u16),
+    Rename(usize, String),
+    Color(usize, u8, u8, u8),
+    NewPattern,
+    ClonePattern(usize),
+    RemovePattern(usize),
+    AddChannel(usize),
+    RemoveChannel(usize),
+    Volume(usize, f32),
+    Pan(usize, f32),
+    Mute(usize, bool),
+    Solo(usize, bool),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (0.0f32..2000.0).prop_map(Op::Bpm),
+        (-1.0f32..2.0).prop_map(Op::Swing),
+        (0u8..9, 0u8..20).prop_map(|(a, b)| Op::TimeSig(a, b)),
+        (0usize..8, 0usize..8, 0u16..40).prop_map(|(a, b, c)| Op::Toggle(a, b, c)),
+        (0usize..8, 0usize..8, 0u16..40, any::<u8>())
+            .prop_map(|(a, b, c, d)| Op::Velocity(a, b, c, d)),
+        (0usize..8, 0u16..300).prop_map(|(a, b)| Op::Length(a, b)),
+        (0usize..8, "[a-z]{0,8}").prop_map(|(a, b)| Op::Rename(a, b)),
+        (0usize..8, any::<u8>(), any::<u8>(), any::<u8>())
+            .prop_map(|(a, r, g, b)| Op::Color(a, r, g, b)),
+        Just(Op::NewPattern),
+        (0usize..8).prop_map(Op::ClonePattern),
+        (0usize..8).prop_map(Op::RemovePattern),
+        (0usize..8).prop_map(Op::AddChannel),
+        (0usize..8).prop_map(Op::RemoveChannel),
+        (0usize..8, -1.0f32..2.0).prop_map(|(a, b)| Op::Volume(a, b)),
+        (0usize..8, -2.0f32..2.0).prop_map(|(a, b)| Op::Pan(a, b)),
+        (0usize..8, any::<bool>()).prop_map(|(a, b)| Op::Mute(a, b)),
+        (0usize..8, any::<bool>()).prop_map(|(a, b)| Op::Solo(a, b)),
+    ]
+}
+
+fn pid(p: &Project, i: usize) -> PatternId {
+    p.patterns
+        .get(i % p.patterns.len())
+        .map_or(PatternId(9999), |x| x.id)
+}
+
+fn cid(p: &Project, i: usize) -> ChannelId {
+    if p.channels.is_empty() {
+        ChannelId(9999)
+    } else {
+        p.channels[i % p.channels.len()].id
+    }
+}
+
+fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
+    Ok(match op {
+        Op::Bpm(b) => Command::SetBpm(b),
+        Op::Swing(s) => Command::SetSwing(s),
+        Op::TimeSig(n, d) => Command::SetTimeSignature(TimeSignature {
+            numerator: n,
+            denominator: d,
+        }),
+        Op::Toggle(a, b, i) => Command::toggle_step(p, pid(p, a), cid(p, b), i)?,
+        Op::Velocity(a, b, i, v) => Command::SetStep {
+            pattern: pid(p, a),
+            channel: cid(p, b),
+            index: i,
+            step: Step {
+                on: true,
+                velocity: v,
+            },
+        },
+        Op::Length(a, l) => Command::SetPatternLength {
+            pattern: pid(p, a),
+            length: l,
+        },
+        Op::Rename(a, n) => Command::RenamePattern {
+            pattern: pid(p, a),
+            name: n,
+        },
+        Op::Color(a, r, g, b) => Command::SetPatternColor {
+            pattern: pid(p, a),
+            color: Color(r, g, b),
+        },
+        Op::NewPattern => Command::new_pattern(p),
+        Op::ClonePattern(a) => Command::clone_pattern(p, pid(p, a))?,
+        Op::RemovePattern(a) => Command::RemovePattern {
+            pattern: pid(p, a),
+            next_id: None,
+        },
+        Op::AddChannel(i) => Command::AddChannel {
+            index: i,
+            channel: Channel::new(ChannelId(p.next_id), "Synth", Instrument::Synth),
+            rows: Vec::new(),
+        },
+        Op::RemoveChannel(a) => Command::RemoveChannel {
+            channel: cid(p, a),
+            next_id: None,
+        },
+        Op::Volume(a, v) => Command::SetChannelVolume {
+            channel: cid(p, a),
+            volume: v,
+        },
+        Op::Pan(a, v) => Command::SetChannelPan {
+            channel: cid(p, a),
+            pan: v,
+        },
+        Op::Mute(a, m) => Command::SetChannelMute {
+            channel: cid(p, a),
+            mute: m,
+        },
+        Op::Solo(a, s) => Command::SetChannelSolo {
+            channel: cid(p, a),
+            solo: s,
+        },
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Applying a command then its inverse restores the exact previous state.
+    #[test]
+    fn every_command_is_reversible(ops in proptest::collection::vec(op(), 1..40)) {
+        let mut project = Project::with_default_kit();
+        for op in ops {
+            let before = project.clone();
+            let Ok(cmd) = to_command(&project, op) else { continue };
+            if let Ok(inverse) = cmd.apply(&mut project) {
+                let after = project.clone();
+                let redo = inverse.apply(&mut project).expect("inverse must apply");
+                prop_assert_eq!(&project, &before);
+                redo.apply(&mut project).expect("redo must apply");
+                prop_assert_eq!(&project, &after);
+            } else {
+                // A rejected command must leave the project untouched.
+                prop_assert_eq!(&project, &before);
+            }
+        }
+    }
+
+    /// Undoing all of history returns to the initial project; redoing all returns to the end.
+    #[test]
+    fn history_round_trips(ops in proptest::collection::vec(op(), 1..40)) {
+        let start = Project::with_default_kit();
+        let mut project = start.clone();
+        let mut history = History::new();
+        for op in ops {
+            if let Ok(cmd) = to_command(&project, op) {
+                let _ = history.apply(&mut project, cmd);
+            }
+        }
+        let end = project.clone();
+        while history.undo(&mut project) {}
+        prop_assert_eq!(&project, &start);
+        while history.redo(&mut project) {}
+        prop_assert_eq!(&project, &end);
+    }
+}
+
+#[test]
+fn toggle_creates_row_and_undo_removes_it() {
+    let mut p = Project::with_default_kit();
+    let mut h = History::new();
+    let kick = p.channels[0].id;
+    let pat = p.patterns[0].id;
+    {
+        let c = Command::toggle_step(&p, pat, kick, 0).unwrap();
+        h.apply(&mut p, c)
+    }
+    .unwrap();
+    assert!(p.patterns[0].step(kick, 0).on);
+    assert_eq!(p.patterns[0].rows.len(), 1);
+    assert!(h.undo(&mut p));
+    assert!(p.patterns[0].rows.is_empty());
+    assert!(h.redo(&mut p));
+    assert!(p.patterns[0].step(kick, 0).on);
+}
+
+#[test]
+fn solo_logic() {
+    let mut p = Project::with_default_kit();
+    assert!(p.is_audible(&p.channels[0]));
+    p.channels[1].solo = true;
+    assert!(!p.is_audible(&p.channels[0]));
+    assert!(p.is_audible(&p.channels[1]));
+    p.channels[1].mute = true;
+    assert!(!p.is_audible(&p.channels[1]));
+}
+
+#[test]
+fn rejects_bad_input() {
+    let mut p = Project::with_default_kit();
+    assert_eq!(
+        Command::SetBpm(f32::NAN).apply(&mut p),
+        Err(CoreError::NotFinite)
+    );
+    let only = p.patterns[0].id;
+    assert_eq!(
+        Command::RemovePattern {
+            pattern: only,
+            next_id: None
+        }
+        .apply(&mut p),
+        Err(CoreError::LastPattern)
+    );
+    let kick = Channel::new(p.channels[0].id, "dup", Instrument::Drum(DrumVoice::Kick));
+    assert!(matches!(
+        Command::AddChannel {
+            index: 0,
+            channel: kick,
+            rows: vec![]
+        }
+        .apply(&mut p),
+        Err(CoreError::DuplicateId(_))
+    ));
+}

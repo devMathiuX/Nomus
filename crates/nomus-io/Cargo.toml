@@ -1,0 +1,16 @@
+[package]
+name = "nomus-io"
+description = "Nomus audio/MIDI device management and audio file import/export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,263 @@
+//! Plain data types describing a project.
+
+use serde::{Deserialize, Serialize};
+
+/// Lowest tempo Nomus accepts, in beats per minute.
+pub const MIN_BPM: f32 = 20.0;
+/// Highest tempo Nomus accepts, in beats per minute.
+pub const MAX_BPM: f32 = 999.0;
+/// Number of steps in a freshly created pattern.
+pub const DEFAULT_STEPS: u16 = 16;
+/// Upper bound on the number of steps in a pattern.
+pub const MAX_STEPS: u16 = 256;
+
+/// Stable identifier of a [`Channel`] within a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChannelId(pub u32);
+
+/// Stable identifier of a [`Pattern`] within a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PatternId(pub u32);
+
+/// An sRGB colour used to tag patterns and channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Color(pub u8, pub u8, pub u8);
+
+impl Color {
+    /// The Nomus primary accent, `accent.pulse` (`#3DFFB5`).
+    pub const PULSE: Self = Self(0x3D, 0xFF, 0xB5);
+    /// The Nomus secondary accent, `accent.ion` (`#8B6CFF`).
+    pub const ION: Self = Self(0x8B, 0x6C, 0xFF);
+}
+
+/// Musical time signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeSignature {
+    /// Beats per bar.
+    pub numerator: u8,
+    /// Note value that gets one beat (4 = quarter note).
+    pub denominator: u8,
+}
+
+impl Default for TimeSignature {
+    fn default() -> Self {
+        Self {
+            numerator: 4,
+            denominator: 4,
+        }
+    }
+}
+
+/// Which built-in drum sound a drum-synth channel plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DrumVoice {
+    /// Pitched sine kick with a click transient.
+    Kick,
+    /// Tone plus noise snare.
+    Snare,
+    /// Short filtered-noise closed hat.
+    Hat,
+}
+
+/// The sound source of a channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Instrument {
+    /// Built-in drum synthesizer.
+    Drum(DrumVoice),
+    /// Built-in two-oscillator subtractive synthesizer.
+    Synth,
+    /// Built-in sampler playing the audio file at `path` (relative to the project when possible).
+    Sampler {
+        /// Path of the sample file.
+        path: String,
+    },
+}
+
+/// A row in the Channel Rack: one instrument with its own volume and pan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    /// Stable id.
+    pub id: ChannelId,
+    /// Display name.
+    pub name: String,
+    /// Sound source.
+    pub instrument: Instrument,
+    /// Linear gain, `0.0..=1.25`.
+    pub volume: f32,
+    /// Stereo position, `-1.0` (left) ..= `1.0` (right).
+    pub pan: f32,
+    /// Muted channels produce no sound.
+    pub mute: bool,
+    /// When any channel is soloed, only soloed channels are heard.
+    pub solo: bool,
+}
+
+impl Channel {
+    /// Creates a channel with unity gain, centred pan and no mute/solo.
+    pub fn new(id: ChannelId, name: impl Into<String>, instrument: Instrument) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            instrument,
+            volume: 0.8,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+        }
+    }
+}
+
+/// One cell of the step sequencer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// Whether the step triggers a note.
+    pub on: bool,
+    /// MIDI-style velocity, `1..=127`.
+    pub velocity: u8,
+}
+
+impl Default for Step {
+    fn default() -> Self {
+        Self {
+            on: false,
+            velocity: 100,
+        }
+    }
+}
+
+/// The steps a pattern holds for one channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepRow {
+    /// Channel the row triggers.
+    pub channel: ChannelId,
+    /// Exactly `Pattern::length` steps.
+    pub steps: Vec<Step>,
+}
+
+/// A pattern: a reusable block of steps for any number of channels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pattern {
+    /// Stable id.
+    pub id: PatternId,
+    /// Display name.
+    pub name: String,
+    /// Tag colour.
+    pub color: Color,
+    /// Number of sixteenth-note steps.
+    pub length: u16,
+    /// Rows, at most one per channel. Missing rows mean "all steps off".
+    pub rows: Vec<StepRow>,
+}
+
+impl Pattern {
+    /// Creates an empty pattern of [`DEFAULT_STEPS`] steps.
+    pub fn new(id: PatternId, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            color: Color::PULSE,
+            length: DEFAULT_STEPS,
+            rows: Vec::new(),
+        }
+    }
+
+    /// Returns the row for `channel`, if the pattern has one.
+    pub fn row(&self, channel: ChannelId) -> Option<&StepRow> {
+        self.rows.iter().find(|r| r.channel == channel)
+    }
+
+    /// Returns the step at `index` for `channel` (an "off" step if no row exists).
+    pub fn step(&self, channel: ChannelId, index: u16) -> Step {
+        self.row(channel)
+            .and_then(|r| r.steps.get(index as usize).copied())
+            .unwrap_or_default()
+    }
+}
+
+/// A complete Nomus project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    /// Project title.
+    pub name: String,
+    /// Tempo in beats per minute.
+    pub bpm: f32,
+    /// Time signature.
+    pub time_signature: TimeSignature,
+    /// Global swing amount, `0.0..=1.0` (0 = straight).
+    pub swing: f32,
+    /// Channel Rack, in display order.
+    pub channels: Vec<Channel>,
+    /// Patterns, in display order.
+    pub patterns: Vec<Pattern>,
+    /// Next id handed out for a new channel or pattern.
+    pub next_id: u32,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Project {
+    /// An empty project at 120 BPM with one empty pattern.
+    pub fn new() -> Self {
+        Self {
+            name: "Untitled".to_owned(),
+            bpm: 120.0,
+            time_signature: TimeSignature::default(),
+            swing: 0.0,
+            channels: Vec::new(),
+            patterns: vec![Pattern::new(PatternId(0), "Pattern 1")],
+            next_id: 1,
+        }
+    }
+
+    /// A project with the default drum kit (kick, snare, hat) and one pattern.
+    pub fn with_default_kit() -> Self {
+        let mut p = Self::new();
+        for (name, voice) in [
+            ("Kick", DrumVoice::Kick),
+            ("Snare", DrumVoice::Snare),
+            ("Hat", DrumVoice::Hat),
+        ] {
+            let id = p.alloc_channel_id();
+            p.channels
+                .push(Channel::new(id, name, Instrument::Drum(voice)));
+        }
+        p
+    }
+
+    /// Reserves a fresh channel id.
+    pub fn alloc_channel_id(&mut self) -> ChannelId {
+        let id = ChannelId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Reserves a fresh pattern id.
+    pub fn alloc_pattern_id(&mut self) -> PatternId {
+        let id = PatternId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Looks up a channel by id.
+    pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    /// Looks up a pattern by id.
+    pub fn pattern(&self, id: PatternId) -> Option<&Pattern> {
+        self.patterns.iter().find(|p| p.id == id)
+    }
+
+    /// Whether `channel` should currently be audible, given mute and solo states.
+    pub fn is_audible(&self, channel: &Channel) -> bool {
+        if channel.mute {
+            return false;
+        }
+        let any_solo = self.channels.iter().any(|c| c.solo);
+        !any_solo || channel.solo
+    }
+}

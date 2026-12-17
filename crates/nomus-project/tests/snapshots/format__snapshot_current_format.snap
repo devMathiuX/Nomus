@@ -1,0 +1,194 @@
+---
+source: crates/nomus-project/tests/format.rs
+expression: to_string(&demo()).unwrap()
+---
+(
+  format_version: 1,
+  project: (
+    name: "Snapshot",
+    bpm: 120.0,
+    time_signature: (
+      numerator: 4,
+      denominator: 4,
+    ),
+    swing: 0.0,
+    channels: [
+      (
+        id: (1),
+        name: "Kick",
+        instrument: Drum(Kick),
+        volume: 0.8,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+      ),
+      (
+        id: (2),
+        name: "Snare",
+        instrument: Drum(Snare),
+        volume: 0.8,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+      ),
+      (
+        id: (3),
+        name: "Hat",
+        instrument: Drum(Hat),
+        volume: 0.8,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+      ),
+    ],
+    patterns: [
+      (
+        id: (0),
+        name: "Pattern 1",
+        color: (61, 255, 181),
+        length: 16,
+        rows: [
+          (
+            channel: (1),
+            steps: [
+              (
+                on: true,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: true,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: true,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: true,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+            ],
+          ),
+          (
+            channel: (3),
+            steps: [
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: true,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+              (
+                on: false,
+                velocity: 100,
+              ),
+            ],
+          ),
+        ],
+      ),
+    ],
+    next_id: 4,
+  ),
+)

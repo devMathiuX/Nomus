@@ -1,0 +1,26 @@
+[package]
+name = "nomus-app"
+description = "Nomus: order from noise. A fast, lightweight pattern-based music production tool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+default-run = "nomus"
+
+[[bin]]
+name = "nomus"
+path = "src/main.rs"
+
+[dependencies]
+nomus-core.workspace = true
+nomus-ui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,137 @@
+//! The Nomus project file format.
+//!
+//! Projects are stored as [RON](https://github.com/ron-rs/ron) with an explicit
+//! `format_version`. Loading upgrades older versions through [`migrate`] step by step,
+//! so every historical file keeps opening. Loading never panics on malformed input.
+
+use nomus_core::Project;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// The format version written by this build.
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Upper bound on the size of a project file we are willing to parse (64 MiB).
+pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Errors while reading or writing a project.
+#[derive(Debug, Error)]
+pub enum ProjectError {
+    /// The text is not valid RON or does not match the schema.
+    #[error("malformed project file: {0}")]
+    Parse(String),
+    /// The file was written by a newer Nomus.
+    #[error("project format {found} is newer than supported version {FORMAT_VERSION}")]
+    TooNew {
+        /// Version found in the file.
+        found: u32,
+    },
+    /// The file exceeds [`MAX_FILE_BYTES`].
+    #[error("project file is too large")]
+    TooLarge,
+    /// Serialization failed (should not happen for valid projects).
+    #[error("could not serialize project: {0}")]
+    Serialize(String),
+}
+
+#[derive(Deserialize)]
+struct VersionProbe {
+    format_version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileV1 {
+    format_version: u32,
+    project: Project,
+}
+
+/// Serializes `project` to pretty RON text in the current format.
+pub fn to_string(project: &Project) -> Result<String, ProjectError> {
+    let file = FileV1 {
+        format_version: FORMAT_VERSION,
+        project: project.clone(),
+    };
+    let cfg = ron::ser::PrettyConfig::new()
+        .depth_limit(8)
+        .indentor("  ".to_owned());
+    ron::ser::to_string_pretty(&file, cfg).map_err(|e| ProjectError::Serialize(e.to_string()))
+}
+
+/// Parses a project from RON text, migrating older formats.
+pub fn from_str(text: &str) -> Result<Project, ProjectError> {
+    if text.len() > MAX_FILE_BYTES {
+        return Err(ProjectError::TooLarge);
+    }
+    let opts = ron::Options::default().with_recursion_limit(64);
+    let probe: VersionProbe = opts
+        .from_str(text)
+        .map_err(|e| ProjectError::Parse(e.to_string()))?;
+    let text = migrate(probe.format_version, text)?;
+    let file: FileV1 = opts
+        .from_str(&text)
+        .map_err(|e| ProjectError::Parse(e.to_string()))?;
+    validate(file.project)
+}
+
+/// Upgrades `text` from `version` to [`FORMAT_VERSION`].
+///
+/// Each future format bump adds one `vN -> vN+1` step here.
+pub fn migrate(version: u32, text: &str) -> Result<String, ProjectError> {
+    match version {
+        FORMAT_VERSION => Ok(text.to_owned()),
+        v if v > FORMAT_VERSION => Err(ProjectError::TooNew { found: v }),
+        v => Err(ProjectError::Parse(format!("unknown format version {v}"))),
+    }
+}
+
+/// Repairs or rejects semantically invalid data so the rest of Nomus can trust the model.
+fn validate(mut p: Project) -> Result<Project, ProjectError> {
+    use nomus_core::{MAX_BPM, MAX_STEPS, MIN_BPM, Step};
+    let bad = |m: &str| Err(ProjectError::Parse(m.to_owned()));
+    if p.patterns.is_empty() {
+        return bad("project has no patterns");
+    }
+    if !p.bpm.is_finite() {
+        return bad("tempo is not a number");
+    }
+    p.bpm = p.bpm.clamp(MIN_BPM, MAX_BPM);
+    p.swing = if p.swing.is_finite() {
+        p.swing.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut ids: Vec<u32> = p.channels.iter().map(|c| c.id.0).collect();
+    ids.extend(p.patterns.iter().map(|x| x.id.0));
+    ids.sort_unstable();
+    if ids.windows(2).any(|w| w[0] == w[1]) {
+        return bad("duplicate ids");
+    }
+    let max_id = ids.last().copied().unwrap_or(0);
+    p.next_id = p.next_id.max(max_id.saturating_add(1));
+    for c in &mut p.channels {
+        c.volume = if c.volume.is_finite() {
+            c.volume.clamp(0.0, 1.25)
+        } else {
+            0.8
+        };
+        c.pan = if c.pan.is_finite() {
+            c.pan.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    let channel_ids: Vec<_> = p.channels.iter().map(|c| c.id).collect();
+    for pat in &mut p.patterns {
+        pat.length = pat.length.clamp(1, MAX_STEPS);
+        pat.rows.retain(|r| channel_ids.contains(&r.channel));
+        pat.rows.sort_by_key(|r| r.channel);
+        pat.rows.dedup_by_key(|r| r.channel);
+        for row in &mut pat.rows {
+            row.steps.resize(pat.length as usize, Step::default());
+            for s in &mut row.steps {
+                s.velocity = s.velocity.clamp(1, 127);
+            }
+        }
+    }
+    Ok(p)
+}
