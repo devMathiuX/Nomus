@@ -196,6 +196,9 @@ pub struct Channel {
     pub mute: bool,
     /// When any channel is soloed, only soloed channels are heard.
     pub solo: bool,
+    /// Mixer insert the channel feeds: `0` = master, `1..=MIXER_INSERTS` = an insert.
+    #[serde(default)]
+    pub insert: u8,
 }
 
 impl Channel {
@@ -209,7 +212,245 @@ impl Channel {
             pan: 0.0,
             mute: false,
             solo: false,
+            insert: 0,
         }
+    }
+}
+
+/// Number of mixer inserts (besides the master).
+pub const MIXER_INSERTS: u8 = 16;
+
+/// Effect slots per mixer track.
+pub const FX_SLOTS: usize = 4;
+
+/// A built-in effect and its settings, as stored in the project.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Effect {
+    /// 3-band EQ: low shelf 200 Hz, peak 1 kHz, high shelf 5 kHz; gains in dB (±18).
+    Eq3 {
+        /// Low gain, dB.
+        low_db: f32,
+        /// Mid gain, dB.
+        mid_db: f32,
+        /// High gain, dB.
+        high_db: f32,
+    },
+    /// Peak compressor.
+    Compressor {
+        /// Threshold, dBFS (−60..0).
+        threshold_db: f32,
+        /// Ratio (1..20).
+        ratio: f32,
+        /// Attack, seconds.
+        attack: f32,
+        /// Release, seconds.
+        release: f32,
+        /// Make-up gain, dB (0..24).
+        makeup_db: f32,
+    },
+    /// Tempo-synced stereo feedback delay.
+    Delay {
+        /// Delay time in beats (e.g. 0.75 = dotted eighth).
+        beats: f32,
+        /// Feedback `0.0..0.95`.
+        feedback: f32,
+        /// Wet/dry mix.
+        mix: f32,
+    },
+    /// Algorithmic reverb.
+    Reverb {
+        /// Room size `0.0..=1.0`.
+        size: f32,
+        /// Damping `0.0..=1.0`.
+        damping: f32,
+        /// Wet/dry mix.
+        mix: f32,
+    },
+}
+
+impl Effect {
+    /// Every effect kind with default settings, for pickers.
+    pub const DEFAULTS: [Self; 4] = [
+        Self::Eq3 {
+            low_db: 0.0,
+            mid_db: 0.0,
+            high_db: 0.0,
+        },
+        Self::Compressor {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            attack: 0.005,
+            release: 0.12,
+            makeup_db: 0.0,
+        },
+        Self::Delay {
+            beats: 0.75,
+            feedback: 0.35,
+            mix: 0.3,
+        },
+        Self::Reverb {
+            size: 0.6,
+            damping: 0.4,
+            mix: 0.25,
+        },
+    ];
+
+    /// Display name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Eq3 { .. } => "EQ",
+            Self::Compressor { .. } => "Compressor",
+            Self::Delay { .. } => "Delay",
+            Self::Reverb { .. } => "Reverb",
+        }
+    }
+
+    /// Replaces NaN/infinite values with defaults and clamps to valid ranges.
+    #[must_use]
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        match self {
+            Self::Eq3 {
+                low_db,
+                mid_db,
+                high_db,
+            } => Self::Eq3 {
+                low_db: f(low_db, -18.0, 18.0, 0.0),
+                mid_db: f(mid_db, -18.0, 18.0, 0.0),
+                high_db: f(high_db, -18.0, 18.0, 0.0),
+            },
+            Self::Compressor {
+                threshold_db,
+                ratio,
+                attack,
+                release,
+                makeup_db,
+            } => Self::Compressor {
+                threshold_db: f(threshold_db, -60.0, 0.0, -18.0),
+                ratio: f(ratio, 1.0, 20.0, 4.0),
+                attack: f(attack, 0.0001, 1.0, 0.005),
+                release: f(release, 0.005, 3.0, 0.12),
+                makeup_db: f(makeup_db, 0.0, 24.0, 0.0),
+            },
+            Self::Delay {
+                beats,
+                feedback,
+                mix,
+            } => Self::Delay {
+                beats: f(beats, 0.0625, 4.0, 0.75),
+                feedback: f(feedback, 0.0, 0.95, 0.35),
+                mix: f(mix, 0.0, 1.0, 0.3),
+            },
+            Self::Reverb { size, damping, mix } => Self::Reverb {
+                size: f(size, 0.0, 1.0, 0.6),
+                damping: f(damping, 0.0, 1.0, 0.4),
+                mix: f(mix, 0.0, 1.0, 0.25),
+            },
+        }
+    }
+}
+
+/// One mixer strip (an insert or the master).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MixerTrack {
+    /// Display name.
+    pub name: String,
+    /// Linear gain, `0.0..=1.25`.
+    pub volume: f32,
+    /// Stereo balance, `-1.0..=1.0`.
+    pub pan: f32,
+    /// Muted tracks are silent.
+    pub mute: bool,
+    /// When any insert is soloed, only soloed inserts are heard (master unaffected).
+    pub solo: bool,
+    /// Effect slots, processed in order (`None` = empty).
+    pub effects: [Option<Effect>; FX_SLOTS],
+}
+
+impl MixerTrack {
+    /// A track at unity gain with no effects.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            volume: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            effects: [None; FX_SLOTS],
+        }
+    }
+
+    /// Clamps numbers and sanitizes effects.
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        self.volume = if self.volume.is_finite() {
+            self.volume.clamp(0.0, 1.25)
+        } else {
+            1.0
+        };
+        self.pan = if self.pan.is_finite() {
+            self.pan.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        for e in self.effects.iter_mut().flatten() {
+            *e = e.sanitized();
+        }
+        self
+    }
+}
+
+/// The mixer: inserts plus the master, which always ends in a limiter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mixer {
+    /// Inserts `1..=MIXER_INSERTS` (index 0 here is insert 1).
+    pub inserts: Vec<MixerTrack>,
+    /// The master track.
+    pub master: MixerTrack,
+    /// Master limiter ceiling, dBFS (−24..0).
+    pub limiter_ceiling_db: f32,
+}
+
+impl Default for Mixer {
+    fn default() -> Self {
+        Self {
+            inserts: (1..=MIXER_INSERTS)
+                .map(|i| MixerTrack::new(format!("Insert {i}")))
+                .collect(),
+            master: MixerTrack::new("Master"),
+            limiter_ceiling_db: -0.3,
+        }
+    }
+}
+
+impl Mixer {
+    /// Track by number: `0` = master, `1..=MIXER_INSERTS` = inserts.
+    pub fn track(&self, index: u8) -> Option<&MixerTrack> {
+        if index == 0 {
+            Some(&self.master)
+        } else {
+            self.inserts.get(usize::from(index) - 1)
+        }
+    }
+
+    /// Mutable track by number.
+    pub fn track_mut(&mut self, index: u8) -> Option<&mut MixerTrack> {
+        if index == 0 {
+            Some(&mut self.master)
+        } else {
+            self.inserts.get_mut(usize::from(index) - 1)
+        }
+    }
+
+    /// Whether insert `index` is heard (mute and solo); the master always is unless muted.
+    pub fn is_audible(&self, index: u8) -> bool {
+        let Some(t) = self.track(index) else {
+            return false;
+        };
+        if t.mute {
+            return false;
+        }
+        index == 0 || !self.inserts.iter().any(|i| i.solo) || t.solo
     }
 }
 
@@ -403,6 +644,9 @@ pub struct Project {
     /// Song arrangement.
     #[serde(default)]
     pub playlist: Playlist,
+    /// Mixer inserts and master.
+    #[serde(default)]
+    pub mixer: Mixer,
     /// Next id handed out for a new channel or pattern.
     pub next_id: u32,
 }
@@ -424,6 +668,7 @@ impl Project {
             channels: Vec::new(),
             patterns: vec![Pattern::new(PatternId(0), "Pattern 1")],
             playlist: Playlist::default(),
+            mixer: Mixer::default(),
             next_id: 1,
         }
     }

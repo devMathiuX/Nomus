@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{
-    Channel, ChannelId, Clip, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, Note, NoteRow,
-    Pattern, PatternId, Project, Step, StepRow, TimeSignature, normalize_clips, normalize_notes,
+    Channel, ChannelId, Clip, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, MIXER_INSERTS,
+    MixerTrack, Note, NoteRow, Pattern, PatternId, Project, Step, StepRow, TimeSignature,
+    normalize_clips, normalize_notes,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -25,6 +26,9 @@ pub enum CoreError {
     /// A channel or pattern with this id already exists.
     #[error("id {0} is already in use")]
     DuplicateId(u32),
+    /// No mixer track with this number.
+    #[error("unknown mixer track {0}")]
+    UnknownInsert(u8),
     /// A range's start is not before its end.
     #[error("range start must be before its end")]
     InvalidRange,
@@ -127,6 +131,22 @@ pub enum Command {
         /// The new notes (empty removes the row).
         notes: Vec<Note>,
     },
+    /// Route a channel to a mixer track (`0` = master, `1..=MIXER_INSERTS`).
+    SetChannelInsert {
+        /// Target channel.
+        channel: ChannelId,
+        /// Mixer track number.
+        insert: u8,
+    },
+    /// Replace a whole mixer track (`0` = master) — volume, pan, mute, solo, effects.
+    SetMixerTrack {
+        /// Mixer track number.
+        index: u8,
+        /// New settings (sanitized).
+        track: MixerTrack,
+    },
+    /// Set the master limiter ceiling in dBFS (clamped to −24..0).
+    SetLimiterCeiling(f32),
     /// Replace all Playlist clips (normalized: sorted, clamped, exact duplicates removed).
     SetClips(Vec<Clip>),
     /// Set or clear the Playlist loop region (`start < end`, in steps).
@@ -484,6 +504,33 @@ impl Command {
                     rows,
                     notes,
                 }
+            }
+            Self::SetChannelInsert { channel, insert } => {
+                if insert > MIXER_INSERTS {
+                    return Err(CoreError::UnknownInsert(insert));
+                }
+                let ch = channel_mut(project, channel)?;
+                Self::SetChannelInsert {
+                    channel,
+                    insert: std::mem::replace(&mut ch.insert, insert),
+                }
+            }
+            Self::SetMixerTrack { index, track } => {
+                let slot = project
+                    .mixer
+                    .track_mut(index)
+                    .ok_or(CoreError::UnknownInsert(index))?;
+                Self::SetMixerTrack {
+                    index,
+                    track: std::mem::replace(slot, track.sanitized()),
+                }
+            }
+            Self::SetLimiterCeiling(db) => {
+                let db = finite(db)?.clamp(-24.0, 0.0);
+                Self::SetLimiterCeiling(std::mem::replace(
+                    &mut project.mixer.limiter_ceiling_db,
+                    db,
+                ))
             }
             Self::SetClips(mut clips) => {
                 normalize_clips(&mut clips);

@@ -40,6 +40,10 @@ All notable changes to this project are documented here. The format follows
   (drag), delete (right-click), audio clips from the browser, a loop region (drag the
   ruler, right-click to clear), zoom and bar/beat snap. `PAT`/`SONG` switch (`L`) picks
   what the transport plays; the song compiles to one flat render plan (format version 4).
+- Mixer: master plus 16 inserts with volume, pan, mute/solo, post-fader peak meters and
+  four effect slots each; channels route to an insert from their context menu. Built-in
+  effects: 3-band EQ, compressor, tempo-synced delay, reverb; the master always ends in
+  a peak limiter with an adjustable ceiling (format version 5).
 - WAV export (`Ctrl/Cmd+R`): 16-bit (TPDF-dithered), 24-bit or 32-bit float stereo
   mixdown of the song (or current pattern) with a release tail, rendered by the live engine code.
 - Swing knob, time-signature selector and metronome (`M`) with bar accent.

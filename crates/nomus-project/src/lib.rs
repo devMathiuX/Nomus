@@ -21,7 +21,8 @@ pub const EXTENSION: &str = "nomus";
 /// * 2: `Instrument::Synth` carries `SynthParams` (`Synth` becomes `Synth((...))`).
 /// * 3: patterns carry piano-roll `notes` (absent in older files, which read as empty).
 /// * 4: the project carries a `playlist` (absent in older files, which read as empty).
-pub const FORMAT_VERSION: u32 = 4;
+/// * 5: the project carries a `mixer` and channels an `insert` (defaults for older files).
+pub const FORMAT_VERSION: u32 = 5;
 
 /// Upper bound on the size of a project file we are willing to parse (64 MiB).
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -141,9 +142,10 @@ pub fn migrate(version: u32, text: &str) -> Result<String, ProjectError> {
     while version < FORMAT_VERSION {
         text = match version {
             1 => v1_to_v2(&text),
-            // v2 -> v3 added `Pattern::notes`, v3 -> v4 added `Project::playlist`; both
-            // default to empty, so the text parses unchanged.
-            2 | 3 => text,
+            // v2 -> v3 added `Pattern::notes`, v3 -> v4 `Project::playlist`, v4 -> v5
+            // `Project::mixer` and `Channel::insert`; all have serde defaults, so the text
+            // parses unchanged.
+            2..=4 => text,
             _ => unreachable!("every version below FORMAT_VERSION has a step"),
         };
         version += 1;
@@ -252,6 +254,26 @@ fn validate(mut p: Project) -> Result<Project, ProjectError> {
             nomus_core::normalize_notes(&mut row.notes);
         }
         pat.notes.retain(|r| !r.notes.is_empty());
+    }
+    let defaults = nomus_core::Mixer::default();
+    p.mixer.inserts.truncate(defaults.inserts.len());
+    let have = p.mixer.inserts.len();
+    p.mixer
+        .inserts
+        .extend(defaults.inserts.into_iter().skip(have));
+    for t in &mut p.mixer.inserts {
+        *t = t.clone().sanitized();
+    }
+    p.mixer.master = p.mixer.master.clone().sanitized();
+    p.mixer.limiter_ceiling_db = if p.mixer.limiter_ceiling_db.is_finite() {
+        p.mixer.limiter_ceiling_db.clamp(-24.0, 0.0)
+    } else {
+        -0.3
+    };
+    for c in &mut p.channels {
+        if c.insert > nomus_core::MIXER_INSERTS {
+            c.insert = 0;
+        }
     }
     let pattern_ids: Vec<_> = p.patterns.iter().map(|x| x.id).collect();
     p.playlist.clips.retain(|c| match &c.source {

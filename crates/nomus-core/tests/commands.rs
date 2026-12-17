@@ -30,6 +30,9 @@ enum Op {
     Notes(usize, usize, Vec<(u32, u32, u8, u8)>),
     Clips(Vec<(u16, u32, u32, usize)>),
     Loop(u32, u32),
+    Route(usize, u8),
+    Track(u8, f32, f32, bool, Option<usize>),
+    Ceiling(f32),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -63,6 +66,16 @@ fn op() -> impl Strategy<Value = Op> {
         prop::collection::vec((0u16..20, 0u32..500, 0u32..100, 0usize..8), 0..6)
             .prop_map(Op::Clips),
         (0u32..100, 0u32..100).prop_map(|(a, b)| Op::Loop(a, b)),
+        (0usize..8, 0u8..20).prop_map(|(a, b)| Op::Route(a, b)),
+        (
+            0u8..20,
+            -1.0f32..2.0,
+            -2.0f32..2.0,
+            any::<bool>(),
+            prop::option::of(0usize..4)
+        )
+            .prop_map(|(i, v, p, m, e)| Op::Track(i, v, p, m, e)),
+        (-40.0f32..10.0).prop_map(Op::Ceiling),
     ]
 }
 
@@ -158,6 +171,19 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
                 .collect(),
         ),
         Op::Loop(a, b) => Command::SetLoopRegion((a != b).then_some((a, b))),
+        Op::Route(a, insert) => Command::SetChannelInsert {
+            channel: cid(p, a),
+            insert,
+        },
+        Op::Track(index, volume, pan, mute, effect) => {
+            let mut track = nomus_core::MixerTrack::new("T");
+            track.volume = volume;
+            track.pan = pan;
+            track.mute = mute;
+            track.effects[1] = effect.map(|e| nomus_core::Effect::DEFAULTS[e]);
+            Command::SetMixerTrack { index, track }
+        }
+        Op::Ceiling(db) => Command::SetLimiterCeiling(db),
         Op::RemoveChannel(a) => Command::RemoveChannel {
             channel: cid(p, a),
             next_id: None,

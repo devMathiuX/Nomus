@@ -6,7 +6,7 @@ use egui::{
     Align2, CornerRadius, FontId, Key, KeyboardShortcut, Modifiers, RichText, Stroke, Ui, vec2,
 };
 use nomus_core::{Command, History, PatternId, Project};
-use nomus_engine::{EngineCommand, EngineEvent, EngineHandle};
+use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, FxSync, MIXER_TRACKS};
 
 pub use file::FileRequest;
 
@@ -38,6 +38,9 @@ mod piano_roll;
 
 #[path = "shell_playlist.rs"]
 mod playlist;
+
+#[path = "shell_mixer.rs"]
+mod mixer;
 
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
@@ -209,6 +212,10 @@ pub struct Shell {
     sent_revision: u64,
     sent_pattern: Option<PatternId>,
     meter: [f32; 2],
+    /// Decaying post-fader peaks per mixer track (`[0]` = master).
+    track_meters: [[f32; 2]; MIXER_TRACKS],
+    /// Effect kinds the engine has instances for.
+    fx_sync: FxSync,
     dsp_load: f32,
     files: file::FileState,
     /// Channel whose instrument editor window is open.
@@ -217,6 +224,8 @@ pub struct Shell {
     export: export::ExportState,
     piano: piano_roll::PianoState,
     playlist: playlist::PlaylistState,
+    /// Mixer slot whose effect editor is open: (track, slot).
+    fx_editing: Option<(u8, usize)>,
 }
 
 impl Shell {
@@ -247,6 +256,8 @@ impl Shell {
             sent_revision: 0,
             sent_pattern: None,
             meter: [0.0; 2],
+            track_meters: [[0.0; 2]; MIXER_TRACKS],
+            fx_sync: FxSync::default(),
             dsp_load: 0.0,
             files: file::FileState::default(),
             editing: None,
@@ -254,6 +265,7 @@ impl Shell {
             export: export::ExportState::default(),
             piano: piano_roll::PianoState::default(),
             playlist: playlist::PlaylistState::default(),
+            fx_editing: None,
         }
     }
 
@@ -279,6 +291,12 @@ impl Shell {
             return;
         }
         let plan = self.current_plan();
+        if let Some(sr) = self.engine.as_ref().map(EngineHandle::sample_rate) {
+            // Effect units are created here (UI thread) and must arrive before the plan.
+            for cmd in self.fx_sync.commands(&plan, sr) {
+                self.send(cmd);
+            }
+        }
         self.send(EngineCommand::SetPlan(Box::new(plan)));
         self.plan_dirty = false;
         self.sent_revision = revision;
@@ -291,13 +309,24 @@ impl Shell {
         };
         let mut latest = None;
         let mut peak = [0.0f32; 2];
+        let mut tracks = [[0.0f32; 2]; MIXER_TRACKS];
         engine.drain_events(|e| match e {
             EngineEvent::Position { playing, steps } => latest = Some((playing, steps)),
             EngineEvent::Meter { left, right } => {
                 peak[0] = peak[0].max(left);
                 peak[1] = peak[1].max(right);
             }
+            EngineEvent::TrackMeters(m) => {
+                for (acc, v) in tracks.iter_mut().zip(m) {
+                    acc[0] = acc[0].max(v[0]);
+                    acc[1] = acc[1].max(v[1]);
+                }
+            }
         });
+        for (m, p) in self.track_meters.iter_mut().zip(tracks) {
+            m[0] = p[0].max(m[0] * 0.8);
+            m[1] = p[1].max(m[1] * 0.8);
+        }
         if let Some((true, steps)) = latest
             && self.transport.playing
         {
@@ -419,7 +448,7 @@ impl Shell {
                             Tab::ChannelRack => self.channel_rack(ui, beat),
                             Tab::PianoRoll => self.piano_roll(ui, beat),
                             Tab::Playlist => self.playlist(ui, beat),
-                            Tab::Mixer => self.placeholder(ui, Tab::Mixer),
+                            Tab::Mixer => self.mixer(ui),
                         }
                     });
             });
@@ -430,6 +459,7 @@ impl Shell {
         self.banners(ui, now);
         self.instrument_window(ui);
         self.export_window(ui);
+        self.effect_window(ui);
 
         self.sync_engine();
 
@@ -745,6 +775,9 @@ impl Shell {
                     open_editor = Some(ch.id);
                 }
                 r.context_menu(|ui| {
+                    if let Some(c) = Self::route_menu(ui, ch.insert, ch.id) {
+                        cmds.push(c);
+                    }
                     if ui.button("Open in Piano Roll").clicked() {
                         open_piano = Some(ch.id);
                         ui.close();
@@ -801,18 +834,6 @@ impl Shell {
         for c in cmds {
             self.edit(c);
         }
-    }
-
-    fn placeholder(&self, ui: &mut Ui, tab: Tab) {
-        let p = self.palette;
-        let rect = ui.max_rect();
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            format!("{} — coming in v0.1", tab.label()),
-            FontId::proportional(16.0),
-            p.text_muted,
-        );
     }
 
     fn about(&mut self, ui: &mut Ui, beat: f64) {

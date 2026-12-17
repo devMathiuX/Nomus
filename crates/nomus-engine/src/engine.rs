@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
-use nomus_dsp::{Click, DrumVoice, SampleData, SamplerVoice, Synth};
+use nomus_core::FX_SLOTS;
+use nomus_dsp::{Click, DrumVoice, EffectParams, EffectUnit, SampleData, SamplerVoice, Synth};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
-use crate::plan::{MAX_CHANNELS, PlanVoice, RenderPlan};
+use crate::plan::{MAX_CHANNELS, MIXER_TRACKS, PlanVoice, RenderPlan};
 
 /// Messages from the UI thread to the audio thread.
 #[derive(Debug)]
@@ -36,6 +37,25 @@ pub enum EngineCommand {
     /// The sender must keep its own reference to the sample alive (the UI sample cache
     /// does) so the audio thread never drops the last one.
     Preview(Option<Arc<SampleData>>),
+    /// Install (or clear) the effect instance of a mixer slot. Units are created off the
+    /// audio thread; the replaced one is sent back for deallocation. See [`FxSync`].
+    SetEffect {
+        /// Mixer track (`0` = master).
+        track: usize,
+        /// Slot `0..FX_SLOTS`.
+        slot: usize,
+        /// The new unit, or `None` to empty the slot.
+        unit: Option<Box<EffectUnit>>,
+    },
+}
+
+/// Things the audio thread hands back to the UI thread to free.
+#[derive(Debug)]
+pub enum Garbage {
+    /// A retired render plan.
+    Plan(Box<RenderPlan>),
+    /// A replaced effect instance.
+    Effect(Box<EffectUnit>),
 }
 
 /// Messages from the audio thread to the UI thread, sent once per block.
@@ -55,6 +75,8 @@ pub enum EngineEvent {
         /// Right peak (linear).
         right: f32,
     },
+    /// Post-fader peak levels of every mixer track in this block (`[0]` = master).
+    TrackMeters([[f32; 2]; MIXER_TRACKS]),
 }
 
 const COMMAND_CAPACITY: usize = 256;
@@ -161,7 +183,11 @@ pub struct Engine {
     stop_at_step: Option<u64>,
     commands: Consumer<EngineCommand>,
     events: Producer<EngineEvent>,
-    garbage: Producer<Box<RenderPlan>>,
+    garbage: Producer<Garbage>,
+    /// Effect instances per mixer track and slot.
+    fx: Vec<[Option<Box<EffectUnit>>; FX_SLOTS]>,
+    /// Master limiter (always on, last in the chain).
+    limiter: EffectUnit,
 }
 
 /// The UI-side end of the engine queues.
@@ -169,7 +195,8 @@ pub struct Engine {
 pub struct EngineHandle {
     commands: Producer<EngineCommand>,
     events: Consumer<EngineEvent>,
-    garbage: Consumer<Box<RenderPlan>>,
+    garbage: Consumer<Garbage>,
+    sample_rate: f32,
 }
 
 impl EngineHandle {
@@ -189,11 +216,50 @@ impl EngineHandle {
         self.collect_garbage();
     }
 
-    /// Frees plans the audio thread has retired.
+    /// Sample rate of the engine this handle drives.
+    pub fn sample_rate(&self) -> f32 {
+        self.sample_rate
+    }
+
+    /// Frees plans and effects the audio thread has retired.
     pub fn collect_garbage(&mut self) {
         while let Ok(old) = self.garbage.pop() {
             drop(old);
         }
+    }
+}
+
+/// Tracks which effect kinds the engine has instances for, and builds the
+/// [`EngineCommand::SetEffect`] commands a new plan needs. Send them before the plan.
+#[derive(Debug, Default, Clone)]
+pub struct FxSync {
+    sent: [[Option<EffectParams>; FX_SLOTS]; MIXER_TRACKS],
+}
+
+impl FxSync {
+    /// Commands creating or clearing effect units whose kind differs from what was sent.
+    /// Allocates the units: call on the UI thread.
+    pub fn commands(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<EngineCommand> {
+        let mut out = Vec::new();
+        for (t, track) in plan.mixer.tracks.iter().enumerate() {
+            for (slot, want) in track.effects.iter().enumerate() {
+                let have = &mut self.sent[t][slot];
+                let same = match (&*have, want) {
+                    (Some(a), Some(b)) => a.same_kind(b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    out.push(EngineCommand::SetEffect {
+                        track: t,
+                        slot,
+                        unit: want.map(|p| Box::new(EffectUnit::new(p, sample_rate))),
+                    });
+                    *have = *want;
+                }
+            }
+        }
+        out
     }
 }
 
@@ -231,6 +297,10 @@ impl Engine {
             commands: cmd_rx,
             events: ev_tx,
             garbage: gb_tx,
+            fx: (0..MIXER_TRACKS)
+                .map(|_| std::array::from_fn(|_| None))
+                .collect(),
+            limiter: EffectUnit::new(EffectParams::Limiter { ceiling_db: -0.3 }, sample_rate),
         };
         (
             engine,
@@ -238,8 +308,38 @@ impl Engine {
                 commands: cmd_tx,
                 events: ev_rx,
                 garbage: gb_rx,
+                sample_rate,
             },
         )
+    }
+
+    /// Pushes the plan's mixer parameters into the live effect units (no allocation).
+    fn apply_mixer_params(&mut self) {
+        for (units, track) in self.fx.iter_mut().zip(&self.plan.mixer.tracks) {
+            for (unit, params) in units.iter_mut().zip(&track.effects) {
+                if let (Some(u), Some(p)) = (unit, params) {
+                    u.set_params(*p);
+                }
+            }
+        }
+        self.limiter.set_params(EffectParams::Limiter {
+            ceiling_db: self.plan.mixer.limiter_ceiling_db,
+        });
+    }
+
+    /// Runs one mixer track's effect chain on a frame. A slot plays only when its unit
+    /// matches the plan's effect kind (they can briefly differ while a swap is in flight).
+    #[inline]
+    fn run_chain(&mut self, track: usize, mut l: f32, mut r: f32) -> (f32, f32) {
+        let params = &self.plan.mixer.tracks[track].effects;
+        for (unit, p) in self.fx[track].iter_mut().zip(params) {
+            if let (Some(u), Some(p)) = (unit, p)
+                && u.params().same_kind(p)
+            {
+                (l, r) = u.process(l, r);
+            }
+        }
+        (l, r)
     }
 
     /// Whether the transport is running.
@@ -266,9 +366,10 @@ impl Engine {
                 EngineCommand::SetPlan(plan) => {
                     let old = std::mem::replace(&mut self.plan, plan);
                     // Cannot fail: we checked `is_full` above and we are the only producer.
-                    if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
+                    if let Err(rtrb::PushError::Full(old)) = self.garbage.push(Garbage::Plan(old)) {
                         std::mem::forget(old);
                     }
+                    self.apply_mixer_params();
                     for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
                         voice.match_kind(&ch.voice, self.sample_rate);
                     }
@@ -282,6 +383,23 @@ impl Engine {
                     if let Some(v) = self.voices.get_mut(channel) {
                         v.trigger(key, velocity, self.samples_per_step);
                     }
+                }
+                EngineCommand::SetEffect { track, slot, unit } => {
+                    if let Some(s) = self.fx.get_mut(track).and_then(|t| t.get_mut(slot)) {
+                        let old = std::mem::replace(s, unit);
+                        if let Some(old) = old
+                            && let Err(rtrb::PushError::Full(g)) =
+                                self.garbage.push(Garbage::Effect(old))
+                        {
+                            std::mem::forget(g);
+                        }
+                    } else if let Some(unit) = unit
+                        && let Err(rtrb::PushError::Full(g)) =
+                            self.garbage.push(Garbage::Effect(unit))
+                    {
+                        std::mem::forget(g);
+                    }
+                    self.apply_mixer_params();
                 }
                 EngineCommand::Preview(sample) => {
                     let play = sample.is_some();
@@ -365,6 +483,13 @@ impl Engine {
         self.samples_per_step = (1.0 / steps_per_sample.max(1e-9)).min(f64::from(u32::MAX)) as u32;
         let mut peak_l = 0.0f32;
         let mut peak_r = 0.0f32;
+        let mut track_peaks = [[0.0f32; 2]; MIXER_TRACKS];
+        let has_fx: [bool; MIXER_TRACKS] = std::array::from_fn(|t| {
+            self.plan.mixer.tracks[t]
+                .effects
+                .iter()
+                .any(Option::is_some)
+        });
         for i in 0..frames {
             if self.playing {
                 while self.playing && self.position >= self.next_trigger {
@@ -384,17 +509,36 @@ impl Engine {
                 }
                 self.position += steps_per_sample;
             }
-            let mut l = 0.0;
-            let mut r = 0.0;
+            let mut acc = [[0.0f32; 2]; MIXER_TRACKS];
             for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
                 let (vl, vr) = voice.next_frame();
-                l += vl * ch.gain_l;
-                r += vr * ch.gain_r;
+                let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
+                acc[t][0] += vl * ch.gain_l;
+                acc[t][1] += vr * ch.gain_r;
             }
+            for t in 1..MIXER_TRACKS {
+                let [il, ir] = acc[t];
+                if !has_fx[t] && il == 0.0 && ir == 0.0 {
+                    continue;
+                }
+                let (fl, fr) = self.run_chain(t, il, ir);
+                let track = &self.plan.mixer.tracks[t];
+                let (ol, or) = (fl * track.gain_l, fr * track.gain_r);
+                track_peaks[t][0] = track_peaks[t][0].max(ol.abs());
+                track_peaks[t][1] = track_peaks[t][1].max(or.abs());
+                acc[0][0] += ol;
+                acc[0][1] += or;
+            }
+            let (ml, mr) = self.run_chain(0, acc[0][0], acc[0][1]);
+            let master = &self.plan.mixer.tracks[0];
             let c = self.click.next_sample();
             let (pl, pr) = self.preview.next_frame();
-            l = (l + c + pl) * MASTER_GAIN;
-            r = (r + c + pr) * MASTER_GAIN;
+            let (l, r) = self.limiter.process(
+                (ml * master.gain_l + c + pl) * MASTER_GAIN,
+                (mr * master.gain_r + c + pr) * MASTER_GAIN,
+            );
+            track_peaks[0][0] = track_peaks[0][0].max(l.abs());
+            track_peaks[0][1] = track_peaks[0][1].max(r.abs());
             peak_l = peak_l.max(l.abs());
             peak_r = peak_r.max(r.abs());
             left[i] = l;
@@ -409,6 +553,7 @@ impl Engine {
             left: peak_l,
             right: peak_r,
         });
+        let _ = self.events.push(EngineEvent::TrackMeters(track_peaks));
     }
 }
 
@@ -444,6 +589,9 @@ fn render(
 ) -> (Vec<f32>, Vec<f32>) {
     let (mut engine, mut handle) = Engine::new(sample_rate);
     engine.stop_at_step = stop_at_step;
+    for cmd in FxSync::default().commands(&plan, sample_rate) {
+        let _ = handle.send(cmd);
+    }
     let _ = handle.send(EngineCommand::SetPlan(Box::new(plan)));
     let _ = handle.send(EngineCommand::Play);
     let mut left = vec![0.0; frames];

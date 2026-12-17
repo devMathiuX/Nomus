@@ -16,8 +16,11 @@ mod plan;
 
 pub use denormal::DenormalGuard;
 pub use engine::{
-    Engine, EngineCommand, EngineEvent, EngineHandle, STEP_KEY, render_offline,
+    Engine, EngineCommand, EngineEvent, EngineHandle, FxSync, Garbage, STEP_KEY, render_offline,
     render_offline_steps,
 };
 pub use nomus_dsp::SampleData;
-pub use plan::{MAX_CHANNELS, MAX_SONG_STEPS, PlanChannel, PlanNote, PlanVoice, RenderPlan};
+pub use plan::{
+    MAX_CHANNELS, MAX_SONG_STEPS, MIXER_TRACKS, PlanChannel, PlanMixer, PlanNote, PlanTrack,
+    PlanVoice, RenderPlan, effect_params,
+};

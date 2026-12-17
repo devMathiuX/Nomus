@@ -22,8 +22,8 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [ ] Patterns: create, clone, rename, colour — create/clone/rename/colour in model; UI create done
 - [x] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [x] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll
-- [ ] Mixer: inserts with volume, pan, mute/solo, peak meters, 4 FX slots, master
-- [ ] Built-in effects: 3-band EQ, compressor, delay, reverb, master limiter
+- [x] Mixer: inserts with volume, pan, mute/solo, peak meters, 4 FX slots, master
+- [x] Built-in effects: 3-band EQ, compressor, delay, reverb, master limiter
 - [ ] Transport: play/stop/record-arm, BPM, time signature, metronome — all but record-arm done (record-arm lands with audio recording)
 - [x] Browser: sample files with preview
 - [x] Project: new/open/save/save-as, autosave, crash recovery
