@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use egui::{RichText, Ui};
 use nomus_core::{Channel, ChannelId, Command, Instrument};
-use nomus_engine::{EngineCommand, PluginVoice};
+use nomus_engine::{EngineCommand, OfflinePlugins, PlanVoice, PluginVoice, RenderPlan};
 
 use super::Shell;
 
@@ -56,7 +56,81 @@ impl std::fmt::Debug for PluginState {
     }
 }
 
+/// Fresh plugin instances for an export, from the shell's backend.
+pub struct ExportPlugins<'a> {
+    backend: Option<&'a mut Box<dyn PluginBackend>>,
+    /// Plugin id per channel of the project being exported.
+    ids: HashMap<ChannelId, String>,
+    /// Plugins that failed to start, reported once by the caller.
+    pub errors: Vec<String>,
+}
+
+impl std::fmt::Debug for ExportPlugins<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportPlugins")
+            .field("backend", &self.backend.is_some())
+            .field("ids", &self.ids)
+            .field("errors", &self.errors)
+            .finish()
+    }
+}
+
+impl OfflinePlugins for ExportPlugins<'_> {
+    fn voices(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<(ChannelId, PluginVoice)> {
+        let Some(backend) = self.backend.as_mut() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for ch in &plan.channels {
+            let PlanVoice::Plugin(channel) = ch.voice else {
+                continue;
+            };
+            if ch.gain_l == 0.0 && ch.gain_r == 0.0 {
+                continue; // muted, or not part of this stem
+            }
+            let Some(id) = self.ids.get(&channel) else {
+                continue;
+            };
+            match backend.instantiate(id, sample_rate) {
+                Ok(v) => out.push((channel, v)),
+                Err(e) => {
+                    let msg = format!("Plugin {id} left out of the export: {e}");
+                    if !self.errors.contains(&msg) {
+                        self.errors.push(msg);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn retire(&mut self, voice: PluginVoice) {
+        if let Some(backend) = self.backend.as_mut() {
+            backend.retire(voice);
+        }
+    }
+}
+
 impl Shell {
+    /// Plugin instances for exporting the current project (silent plugin channels when
+    /// hosting is unavailable).
+    pub fn export_plugins(&mut self) -> ExportPlugins<'_> {
+        let ids = self
+            .project
+            .channels
+            .iter()
+            .filter_map(|c| match &c.instrument {
+                Instrument::Plugin { id, .. } => Some((c.id, id.clone())),
+                _ => None,
+            })
+            .collect();
+        ExportPlugins {
+            backend: self.plugins.backend.as_mut(),
+            ids,
+            errors: Vec::new(),
+        }
+    }
+
     /// Enables plugin hosting.
     pub fn set_plugin_backend(&mut self, backend: Box<dyn PluginBackend>) {
         self.plugins.backend = Some(backend);

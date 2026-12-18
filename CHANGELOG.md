@@ -18,8 +18,9 @@ All notable changes to this project are documented here. The format follows
   listing through clack-host (groundwork for CLAP hosting).
 - CLAP instrument plugins: scan from the browser's Plugins tab (on request, never at
   start-up) and double-click to add a plugin channel. Steps, piano-roll notes, auditions
-  and live MIDI play it sample-accurately; processing stays allocation-free. Plugin
-  editors, saved plugin state, effect plugins and export with plugins are still to come.
+  and live MIDI play it sample-accurately; processing stays allocation-free. Exports
+  (whole mix and stems) render plugin channels with fresh instances. Plugin editors,
+  saved plugin state and effect plugins are still to come.
 
 ### Changed
 

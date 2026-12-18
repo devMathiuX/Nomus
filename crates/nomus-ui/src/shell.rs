@@ -53,7 +53,7 @@ mod plugins;
 
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
-pub use plugins::{PluginBackend, PluginListing};
+pub use plugins::{ExportPlugins, PluginBackend, PluginListing};
 pub use record::RecordRequest;
 
 /// The channel name button in the rack; the selected channel gets an accent outline.
