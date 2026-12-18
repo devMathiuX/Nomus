@@ -672,6 +672,15 @@ impl Engine {
                 EngineCommand::Stop => {
                     self.playing = false;
                     self.count_in = None;
+                    // Notes ring out, but audio clips (whole songs, takes) stop with the
+                    // transport.
+                    for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
+                        if ch.clip_offset.is_some()
+                            && let Voice::Sampler(s) = voice
+                        {
+                            s.stop();
+                        }
+                    }
                 }
                 EngineCommand::SetMetronome(on) => self.metronome = on,
                 EngineCommand::SetPlan(plan) => {

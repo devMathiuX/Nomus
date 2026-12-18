@@ -216,6 +216,42 @@ fn count_in_clicks_a_bar_before_the_plan_starts() {
 }
 
 #[test]
+fn stopping_silences_audio_clips() {
+    // A 10 s audio clip at step 0; stop after half a second.
+    let mut p = Project::new();
+    Command::SetClips(vec![nomus_core::Clip {
+        track: 0,
+        start: 0,
+        length: 80,
+        source: nomus_core::ClipSource::Audio {
+            path: "song.wav".into(),
+        },
+    }])
+    .apply(&mut p)
+    .unwrap();
+    let song = std::sync::Arc::new(nomus_dsp::SampleData {
+        left: vec![0.5; 480_000],
+        right: vec![0.5; 480_000],
+        sample_rate: 48_000,
+    });
+    let plan = RenderPlan::compile_song(&p, &|path| (path == "song.wav").then(|| song.clone()));
+    let (mut engine, mut handle) = Engine::new(SR);
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    let mut l = vec![0.0f32; 256];
+    let mut r = vec![0.0f32; 256];
+    for _ in 0..94 {
+        engine.process(&mut l, &mut r);
+    }
+    assert!(l.iter().any(|s| s.abs() > 0.1), "the clip plays");
+    handle.send(EngineCommand::Stop).unwrap();
+    for _ in 0..4 {
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+    }
+    assert!(l.iter().all(|s| s.abs() < 1e-4), "silent after stop");
+}
+
+#[test]
 fn synth_steps_sound_and_release_within_the_step() {
     let mut p = Project::new();
     let ch = nomus_core::Channel::new(

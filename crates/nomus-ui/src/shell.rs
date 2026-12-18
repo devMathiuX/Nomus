@@ -497,6 +497,7 @@ impl Shell {
                 steps_at: 0.0,
             };
             self.transport_stopped();
+            self.stop_preview();
             self.send(EngineCommand::Stop);
         } else if self.is_recording_audio() {
             // The input never opened: forget the take.
