@@ -22,6 +22,17 @@ pub trait SampleBackend {
     fn is_audio_file(&self, path: &Path) -> bool;
 }
 
+/// Drag-and-drop payload: a sample file dragged out of the browser (onto the Playlist
+/// or the Channel Rack).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DraggedSample(pub PathBuf);
+
+/// Waveform overview: the loudest sample per bin, [`PEAK_BINS_PER_SECOND`] bins a second.
+pub(super) type Peaks = Arc<Vec<f32>>;
+
+/// Resolution of [`Peaks`].
+pub(super) const PEAK_BINS_PER_SECOND: f32 = 200.0;
+
 #[derive(Debug, Clone)]
 struct Entry {
     name: String,
@@ -41,6 +52,10 @@ pub(super) struct BrowserState {
     /// Every sample loaded this session (`None` = failed). Never evicted, so the audio
     /// thread never drops the last reference to a sample (ADR 0007).
     cache: HashMap<PathBuf, Option<Arc<SampleData>>>,
+    /// Waveform overviews of cached samples, built on first draw.
+    peaks: HashMap<PathBuf, Peaks>,
+    /// File on the preview voice and the `egui` time its sound ends.
+    previewing: Option<(PathBuf, f64)>,
 }
 
 impl std::fmt::Debug for BrowserState {
@@ -127,10 +142,55 @@ impl Shell {
         out
     }
 
-    fn preview(&mut self, path: &Path) {
+    fn preview(&mut self, path: &Path, now: f64) {
         if let Some(s) = self.sample(path) {
+            let ends = now + f64::from(s.seconds());
             self.send(nomus_engine::EngineCommand::Preview(Some(s)));
+            self.browser.previewing = Some((path.to_path_buf(), ends));
         }
+    }
+
+    /// Silences the browser preview, if one is playing.
+    pub(super) fn stop_preview(&mut self) {
+        if self.browser.previewing.take().is_some() {
+            self.send(nomus_engine::EngineCommand::Preview(None));
+        }
+    }
+
+    /// The file being previewed, while its sound lasts.
+    fn previewing(&mut self, now: f64) -> Option<&Path> {
+        if self
+            .browser
+            .previewing
+            .as_ref()
+            .is_some_and(|(_, end)| now >= *end)
+        {
+            self.browser.previewing = None;
+        }
+        self.browser.previewing.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// Waveform overview of the sample at `path` (resolved), if it loads.
+    pub(super) fn peaks(&mut self, path: &Path) -> Option<Peaks> {
+        if let Some(p) = self.browser.peaks.get(path) {
+            return Some(p.clone());
+        }
+        let sample = self.sample(path)?;
+        let per_bin = ((sample.sample_rate as f32 / PEAK_BINS_PER_SECOND) as usize).max(1);
+        let peaks: Vec<f32> = sample
+            .left
+            .chunks(per_bin)
+            .zip(sample.right.chunks(per_bin))
+            .map(|(l, r)| {
+                l.iter()
+                    .chain(r)
+                    .fold(0.0f32, |m, s| m.max(s.abs()))
+                    .min(1.0)
+            })
+            .collect();
+        let peaks = Arc::new(peaks);
+        self.browser.peaks.insert(path.to_path_buf(), peaks.clone());
+        Some(peaks)
     }
 
     pub(super) fn add_sampler_channel(&mut self, path: &Path) {
@@ -194,9 +254,12 @@ impl Shell {
         entries
     }
 
-    /// The folder tree and file list.
+    /// The folder tree and file list. Click previews (click again to stop), drag onto
+    /// the Playlist or the Channel Rack to use the file.
+    #[allow(clippy::too_many_lines)] // one list: header, entries, drag ghost, actions
     pub(super) fn sample_browser(&mut self, ui: &mut Ui) {
         let p = self.palette;
+        let now = ui.input(|i| i.time);
         if self.browser.backend.is_none() {
             ui.label(RichText::new("Samples unavailable.").color(p.text_muted));
             return;
@@ -208,8 +271,15 @@ impl Shell {
         if self.browser.entries.is_none() {
             self.browser.entries = Some(self.list_dir(&dir));
         }
+        let previewing = self.previewing(now).map(Path::to_path_buf);
+        if let Some((_, end)) = &self.browser.previewing {
+            // Clear the "playing" mark when the sound ends.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64((end - now).max(0.01)));
+        }
         let at_root = self.browser.root.as_deref() == Some(dir.as_path());
         let mut go_to = None;
+        let mut stop = false;
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!at_root, egui::Button::new("..").small())
@@ -223,12 +293,31 @@ impl Shell {
                 .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
             ui.label(RichText::new(name).color(p.text_primary).strong())
                 .on_hover_text(dir.display().to_string());
+            // Always there, so the list never moves under the pointer.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let on = previewing.is_some();
+                let b = egui::Button::new(RichText::new("Stop").size(11.0).color(if on {
+                    p.bg_base
+                } else {
+                    p.text_muted
+                }))
+                .fill(if on { p.accent_ion } else { p.bg_raised })
+                .small();
+                if ui
+                    .add_enabled(on, b)
+                    .on_hover_text("Stop the preview (Esc, or click the file again)")
+                    .clicked()
+                {
+                    stop = true;
+                }
+            });
         });
         let entries = self.browser.entries.clone().unwrap_or_default();
         let mut preview = None;
         let mut add = None;
+        let mut to_playlist = None;
         egui::ScrollArea::vertical()
-            .max_height(ui.available_height() - 80.0)
+            .max_height(ui.available_height())
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if entries.is_empty() {
@@ -240,36 +329,91 @@ impl Shell {
                         if r.clicked() {
                             go_to = Some(e.path.clone());
                         }
+                        continue;
+                    }
+                    let playing = previewing.as_ref() == Some(&e.path);
+                    let selected = self.browser.selected.as_ref() == Some(&e.path);
+                    let text = if playing {
+                        RichText::new(format!("> {}", e.name)).color(p.accent_ion)
                     } else {
-                        let selected = self.browser.selected.as_ref() == Some(&e.path);
-                        let r = ui
-                            .selectable_label(selected, e.name.as_str())
-                            .on_hover_text("Click to preview, double-click to add to the rack");
-                        if r.clicked() {
+                        RichText::new(e.name.as_str())
+                    };
+                    let r = ui
+                        .add(
+                            egui::Button::selectable(selected, text)
+                                .sense(egui::Sense::click_and_drag()),
+                        )
+                        .on_hover_text(
+                            "Click to listen (click again to stop). Drag onto the Playlist \
+                             to place it, or onto the Channel Rack for a sampler channel.",
+                        );
+                    if r.drag_started() {
+                        egui::DragAndDrop::set_payload(ui.ctx(), DraggedSample(e.path.clone()));
+                        self.browser.selected = Some(e.path.clone());
+                    }
+                    if r.clicked() {
+                        if playing {
+                            stop = true;
+                        } else {
                             preview = Some(e.path.clone());
                         }
-                        if r.double_clicked() {
-                            add = Some(e.path.clone());
-                        }
-                        r.context_menu(|ui| {
-                            if ui.button("Add to Channel Rack").clicked() {
-                                add = Some(e.path.clone());
-                                ui.close();
-                            }
-                        });
                     }
+                    r.context_menu(|ui| {
+                        if ui.button("Add to Playlist at the start marker").clicked() {
+                            to_playlist = Some(e.path.clone());
+                            ui.close();
+                        }
+                        if ui.button("Add to Channel Rack").clicked() {
+                            add = Some(e.path.clone());
+                            ui.close();
+                        }
+                    });
                 }
             });
+        // The file follows the pointer while it is dragged.
+        if let Some(payload) = egui::DragAndDrop::payload::<DraggedSample>(ui.ctx())
+            && let Some(pos) = ui.ctx().pointer_interact_pos()
+        {
+            let name = payload
+                .0
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            egui::Area::new(egui::Id::unique("dragged-sample"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pos + egui::vec2(12.0, 4.0))
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(p.accent_ion.gamma_multiply(0.9))
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::vec2(6.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(name).color(p.bg_base).size(12.0));
+                        });
+                });
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            stop = true;
+        }
         if let Some(d) = go_to {
             self.browser.dir = Some(d);
             self.browser.entries = None;
+            stop = true;
+        }
+        if stop {
+            self.stop_preview();
         }
         if let Some(path) = preview {
             self.browser.selected = Some(path.clone());
-            self.preview(&path);
+            self.preview(&path, now);
         }
         if let Some(path) = add {
             self.add_sampler_channel(&path);
+        }
+        if let Some(path) = to_playlist {
+            self.drop_audio_files(&[path], None);
+            self.tab = super::Tab::Playlist;
         }
     }
 }

@@ -41,6 +41,9 @@ pub enum EngineCommand {
     /// The sender must keep its own reference to the sample alive (the UI sample cache
     /// does) so the audio thread never drops the last one.
     Preview(Option<Arc<SampleData>>),
+    /// Steps of metronome-only count-in played before the next [`EngineCommand::Play`]
+    /// starts the plan (`0` = none). Applies to that one start only.
+    CountIn(u32),
     /// Send live MIDI input to this plan channel (`None` = nowhere). Held notes on the
     /// previous target are released.
     SetMidiTarget(Option<usize>),
@@ -310,6 +313,11 @@ pub struct Engine {
     note_cursor: Vec<usize>,
     /// Offline renders stop the transport when this step is reached (voices ring out).
     stop_at_step: Option<u64>,
+    /// Count-in requested for the next start, in steps.
+    pending_count_in: u32,
+    /// Count-in of the running start: (length, steps played so far). The plan waits
+    /// until it is over; only the metronome sounds.
+    count_in: Option<(f64, f64)>,
     commands: Consumer<EngineCommand>,
     events: Producer<EngineEvent>,
     garbage: Producer<Garbage>,
@@ -486,6 +494,8 @@ impl Engine {
             next_tick: 0,
             note_cursor: vec![0; MAX_CHANNELS],
             stop_at_step: None,
+            pending_count_in: 0,
+            count_in: None,
             commands: cmd_rx,
             events: ev_tx,
             garbage: gb_tx,
@@ -655,8 +665,14 @@ impl Engine {
                     self.next_trigger = 0.0;
                     self.next_tick = 0;
                     self.note_cursor.fill(0);
+                    let count = std::mem::take(&mut self.pending_count_in);
+                    self.count_in = (count > 0).then_some((f64::from(count), 0.0));
                 }
-                EngineCommand::Stop => self.playing = false,
+                EngineCommand::CountIn(steps) => self.pending_count_in = steps,
+                EngineCommand::Stop => {
+                    self.playing = false;
+                    self.count_in = None;
+                }
                 EngineCommand::SetMetronome(on) => self.metronome = on,
                 EngineCommand::SetPlan(plan) => {
                     let old = std::mem::replace(&mut self.plan, plan);
@@ -844,7 +860,7 @@ impl Engine {
         // Events are best-effort: if the UI is not draining, drop them rather than block.
         let _ = self.events.push(EngineEvent::Position {
             playing: self.playing,
-            steps: self.position,
+            steps: self.position - self.count_in.map_or(0.0, |(len, at)| len - at),
         });
         let _ = self.events.push(EngineEvent::Meter {
             left: peaks[0][0],
@@ -901,6 +917,25 @@ impl Engine {
                 break;
             }
             let frame = i as u32;
+            if let Some((len, at)) = self.count_in {
+                // One click per beat; the plan does not move yet.
+                if at.fract() < steps_per_sample && (at as u64).is_multiple_of(4) && at < len {
+                    let beat = at as u64 / 4;
+                    let accent = beat.is_multiple_of(u64::from(self.plan.beats_per_bar.max(1)));
+                    if self.triggers.len() < self.triggers.capacity() {
+                        self.triggers.push(Trigger {
+                            frame,
+                            channel: CLICK_CHANNEL,
+                            key: u8::from(accent),
+                            velocity: 1.0,
+                            gate: 0,
+                        });
+                    }
+                }
+                let at = at + steps_per_sample;
+                self.count_in = (at < len).then_some((len, at));
+                continue;
+            }
             while self.playing && self.position >= self.next_trigger {
                 if self.stop_at_step.is_some_and(|stop| self.next_step >= stop) {
                     self.playing = false;
@@ -958,7 +993,17 @@ impl Engine {
                 if t.channel == CLICK_CHANNEL {
                     self.click.trigger(t.key != 0);
                 } else if let Some(v) = self.voices.get_mut(usize::from(t.channel)) {
-                    v.trigger(t.key, t.velocity, t.gate);
+                    let clip = self
+                        .plan
+                        .channels
+                        .get(usize::from(t.channel))
+                        .and_then(|c| c.clip_offset);
+                    match (clip, &mut *v) {
+                        (Some(offset), Voice::Sampler(s)) => {
+                            s.trigger_clip(t.velocity, offset as usize, t.gate);
+                        }
+                        _ => v.trigger(t.key, t.velocity, t.gate),
+                    }
                 }
                 next += 1;
             }

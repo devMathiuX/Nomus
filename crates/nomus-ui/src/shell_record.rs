@@ -3,9 +3,11 @@
 //! - in pattern mode, notes played on the MIDI keyboard are written into the current
 //!   pattern on the selected channel. The take loops with the pattern (overdub) and
 //!   becomes one undo step when recording ends;
-//! - in song mode, the audio input is recorded while the transport runs, and the take is
-//!   placed as an audio clip where playback started. The app does the device and file
-//!   work ([`RecordRequest`]); the shell only decides when and where.
+//! - in song mode, the audio input is recorded from the song position marker while the
+//!   transport runs (after an optional one-bar count-in), and the take is placed as an
+//!   audio clip there, on the chosen track. The app does the device and file work
+//!   ([`RecordRequest`]); the shell only decides when and where. The transport starts
+//!   once the input is open ([`Shell::audio_take_started`]), so the take lines up.
 
 use std::path::Path;
 
@@ -65,6 +67,14 @@ pub(super) struct RecordState {
     pub armed: bool,
     /// Song step where the running audio take started.
     audio_start: Option<u32>,
+    /// Track the running take is drawn on and placed on, if free.
+    take_track: u16,
+    /// The take was requested; the transport starts when the app opens the input.
+    waiting: bool,
+    /// Seconds of count-in at the start of the input, left out of the take.
+    skip_seconds: f64,
+    /// Input level of the running take: (steps since its start, peak).
+    levels: Vec<(f32, f32)>,
     request: Option<RecordRequest>,
     /// Recording input choice.
     io: InputChoice,
@@ -80,6 +90,10 @@ impl Default for RecordState {
         Self {
             armed: false,
             audio_start: None,
+            take_track: 0,
+            waiting: false,
+            skip_seconds: 0.0,
+            levels: Vec::new(),
             request: None,
             io: InputChoice::default(),
             held: [None; 128],
@@ -228,17 +242,207 @@ impl Shell {
         }
     }
 
-    /// Called when the transport starts: begins an audio take in song mode.
-    pub(super) fn transport_started(&mut self) {
-        if self.record.armed && self.song_mode && self.record.audio_start.is_none() {
-            let start = self
-                .project
-                .playlist
-                .loop_region
-                .map_or(0, |(from, _)| from);
-            self.record.audio_start = Some(start);
-            self.record.request = Some(RecordRequest::Start);
+    /// Asks the app to open the audio input for a take at the song position marker. The
+    /// transport starts when the input is open ([`Shell::audio_take_started`]).
+    pub(super) fn begin_audio_take(&mut self) {
+        if self.record.audio_start.is_some() {
+            return;
         }
+        self.stop_preview();
+        self.song_mode = true;
+        self.record.armed = true;
+        let start = self.playlist.marker;
+        self.playlist.play_from = start;
+        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        self.record.take_track = self.take_track_for(start, start + bar);
+        self.record.skip_seconds = if self.playlist.count_in {
+            f64::from(bar) * 15.0 / f64::from(self.project.bpm.max(1.0))
+        } else {
+            0.0
+        };
+        self.record.levels.clear();
+        self.record.audio_start = Some(start);
+        self.record.waiting = true;
+        self.record.request = Some(RecordRequest::Start);
+        self.plan_dirty = true;
+    }
+
+    /// The chosen record track if it is free over `start..end`, else the first free
+    /// track from it downwards (wrapping), else the chosen one.
+    fn take_track_for(&self, start: u32, end: u32) -> u16 {
+        let first = self.playlist.record_track.unwrap_or(0);
+        let clips = &self.project.playlist.clips;
+        let free = |t: u16| {
+            !clips
+                .iter()
+                .any(|c| c.track == t && c.start < end && c.end() > start)
+        };
+        (first..PLAYLIST_TRACKS)
+            .chain(0..first)
+            .find(|t| free(*t))
+            .unwrap_or(first)
+    }
+
+    /// The app opened the audio input: start the transport (with the count-in).
+    pub fn audio_take_started(&mut self) {
+        if !std::mem::take(&mut self.record.waiting) {
+            return;
+        }
+        let count_in = if self.playlist.count_in {
+            u32::from(self.project.time_signature.numerator.max(1)) * 4
+        } else {
+            0
+        };
+        let now = self.frame_time;
+        self.start_transport(now, count_in);
+    }
+
+    /// Seconds at the start of the input to leave out of the take (the count-in).
+    pub fn record_skip_seconds(&self) -> f64 {
+        self.record.skip_seconds
+    }
+
+    /// Reports the input peak (`0.0..=1.0`) of the running take, for its live drawing.
+    pub fn set_input_level(&mut self, peak: f32) {
+        if self.record.audio_start.is_none() || !self.transport.playing {
+            return;
+        }
+        let steps = self.beat_position(self.frame_time) * 4.0;
+        if steps >= 0.0 {
+            self.record
+                .levels
+                .push((steps as f32, peak.clamp(0.0, 1.0)));
+        }
+    }
+
+    /// Draws the take being recorded as a growing red clip with its input level.
+    pub(super) fn paint_live_take(&self, painter: &egui::Painter, o: egui::Vec2, beat: f64) {
+        let Some(start) = self.record.audio_start else {
+            return;
+        };
+        if !self.transport.playing {
+            return;
+        }
+        let steps = (beat * 4.0).max(0.0) as f32;
+        let step_w = self.playlist_step_w();
+        let (x0, y0) = self.playlist_cell(self.record.take_track, start);
+        let r = egui::Rect::from_min_max(
+            egui::pos2(x0, y0 + 2.0),
+            egui::pos2(
+                x0 + (steps * step_w).max(2.0),
+                y0 + self.playlist_track_h() - 2.0,
+            ),
+        );
+        let red = self.palette.state_clip;
+        painter.rect_filled(
+            r.translate(o),
+            egui::CornerRadius::same(4),
+            red.gamma_multiply(0.3),
+        );
+        painter.rect_stroke(
+            r.translate(o),
+            egui::CornerRadius::same(4),
+            egui::Stroke::new(1.5, red),
+            egui::StrokeKind::Inside,
+        );
+        let mid = r.center().y + 6.0;
+        let half = (r.height() - 16.0) / 2.0;
+        for (at, peak) in &self.record.levels {
+            let x = x0 + at * step_w;
+            let h = (peak * half).max(0.5);
+            painter.line_segment(
+                [egui::pos2(x, mid - h) + o, egui::pos2(x, mid + h) + o],
+                egui::Stroke::new(1.5, red),
+            );
+        }
+        painter.text(
+            egui::pos2(r.left() + 5.0, r.top() + 2.0) + o,
+            egui::Align2::LEFT_TOP,
+            "Recording",
+            egui::FontId::proportional(11.0),
+            self.palette.text_primary,
+        );
+    }
+
+    /// The recording bar above the Playlist: one button to record from the marker, the
+    /// count-in, metronome and input choices, and the live input level.
+    pub(super) fn record_bar(&mut self, ui: &mut egui::Ui, beat: f64) {
+        let p = self.palette;
+        let recording = self.is_recording_audio();
+        egui::Frame::new()
+            .fill(p.bg_raised.gamma_multiply(0.6))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::vec2(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (text, fill) = if recording {
+                        ("Stop", p.state_clip)
+                    } else {
+                        ("Record", p.state_clip.gamma_multiply(0.75))
+                    };
+                    let b = egui::Button::new(
+                        egui::RichText::new(text)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(fill)
+                    .min_size(egui::vec2(84.0, 24.0));
+                    let tip = if recording {
+                        "Stop recording (Space). The take stays on the track."
+                    } else {
+                        "Record the input from the start marker onto the chosen track"
+                    };
+                    if ui.add(b).on_hover_text(tip).clicked() {
+                        let now = self.frame_time;
+                        if recording || self.transport.playing {
+                            self.toggle_play(now);
+                        }
+                        if !recording {
+                            self.begin_audio_take();
+                        }
+                    }
+                    let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+                    let m = self.playlist.marker;
+                    ui.label(
+                        egui::RichText::new(format!("from {}.{}", m / bar + 1, (m % bar) / 4 + 1))
+                            .monospace()
+                            .color(p.text_primary),
+                    )
+                    .on_hover_text("Start marker (bar.beat). Click the ruler to move it.");
+                    let track = self.playlist.record_track.map_or_else(
+                        || "first free track".to_owned(),
+                        |t| format!("Track {}", t + 1),
+                    );
+                    ui.label(egui::RichText::new(format!("onto {track}")).color(p.text_muted))
+                        .on_hover_text("Click a track name on the left to choose it");
+                    ui.separator();
+                    ui.checkbox(&mut self.playlist.count_in, "Count-in")
+                        .on_hover_text("One bar of clicks before recording starts");
+                    let mut metro = self.metronome;
+                    if ui
+                        .checkbox(&mut metro, "Metronome")
+                        .on_hover_text("Clicks on every beat while playing and recording")
+                        .changed()
+                    {
+                        self.toggle_metronome();
+                    }
+                    ui.separator();
+                    self.input_combo(ui, 200.0);
+                    if recording {
+                        let level = self.record.levels.last().map_or(0.0, |l| l.1);
+                        super::widgets::peak_meter(ui, &p, [level, level], egui::vec2(80.0, 10.0))
+                            .on_hover_text("Input level");
+                        if beat >= 0.0 {
+                            let secs = beat * 60.0 / f64::from(self.project.bpm.max(1.0));
+                            ui.label(
+                                egui::RichText::new(format!("{secs:.1} s"))
+                                    .monospace()
+                                    .color(p.state_clip),
+                            );
+                        }
+                    }
+                });
+            });
     }
 
     /// Called when the transport stops.
@@ -250,6 +454,7 @@ impl Shell {
     fn stop_audio_take(&mut self) {
         if self.record.audio_start.is_some() {
             self.record.request = Some(RecordRequest::Stop);
+            self.plan_dirty = true;
         }
     }
 
@@ -292,18 +497,7 @@ impl Shell {
                     .size(11.0)
                     .color(p.text_muted),
             );
-            let current = self.record.io.chosen.as_deref().unwrap_or("System default");
-            egui::ComboBox::from_id_salt("record-input")
-                .width(260.0)
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.record.io.chosen, None, "System default");
-                    for name in &self.record.io.names {
-                        ui.selectable_value(&mut self.record.io.chosen, Some(name.clone()), name);
-                    }
-                })
-                .response
-                .on_hover_text("Microphone or line input used when recording audio");
+            self.input_combo(ui, 260.0);
             if ui
                 .small_button("Refresh")
                 .on_hover_text("List input devices again (after plugging one in)")
@@ -321,6 +515,36 @@ impl Shell {
                 );
             }
         });
+        if self.record.io.chosen != before {
+            self.record.io.changed = true;
+        }
+    }
+
+    /// The input device list (microphone or line input).
+    fn input_combo(&mut self, ui: &mut egui::Ui, width: f32) {
+        if !self.record.io.listed {
+            self.record.io.listed = true;
+            self.record.io.refresh = true;
+        }
+        let before = self.record.io.chosen.clone();
+        let current = self
+            .record
+            .io
+            .chosen
+            .clone()
+            .unwrap_or_else(|| "System default input".to_owned());
+        let id = ui.next_auto_id();
+        egui::ComboBox::from_id_salt(("record-input", id))
+            .width(width)
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.record.io.chosen, None, "System default input");
+                for name in &self.record.io.names {
+                    ui.selectable_value(&mut self.record.io.chosen, Some(name.clone()), name);
+                }
+            })
+            .response
+            .on_hover_text("Microphone or line input used when recording audio");
         if self.record.io.chosen != before {
             self.record.io.changed = true;
         }
@@ -345,15 +569,12 @@ impl Shell {
         let steps_per_second = f64::from(self.project.bpm) / 60.0 * 4.0;
         let length = ((seconds * steps_per_second).ceil() as u32).max(1);
         let end = start + length;
-        let clips = &self.project.playlist.clips;
-        let track = (0..PLAYLIST_TRACKS)
-            .find(|t| {
-                !clips
-                    .iter()
-                    .any(|c| c.track == *t && c.start < end && c.end() > start)
-            })
-            .unwrap_or(PLAYLIST_TRACKS - 1);
-        let mut out = clips.clone();
+        let preferred = self.playlist.record_track;
+        self.playlist.record_track = Some(self.record.take_track);
+        let track = self.take_track_for(start, end);
+        self.playlist.record_track = preferred;
+        self.record.levels.clear();
+        let mut out = self.project.playlist.clips.clone();
         out.push(Clip {
             track,
             start,
@@ -368,6 +589,9 @@ impl Shell {
     /// Forgets a running audio take that could not be recorded.
     pub fn cancel_audio_take(&mut self) {
         self.record.audio_start = None;
+        self.record.waiting = false;
+        self.record.levels.clear();
+        self.plan_dirty = true;
     }
 }
 
@@ -423,35 +647,59 @@ mod tests {
     }
 
     #[test]
-    fn audio_takes_start_in_song_mode_and_land_on_a_free_track() {
+    fn audio_takes_start_at_the_marker_and_land_on_the_chosen_track() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
-        // Pattern mode: no audio take.
+        // Pattern mode: playing while armed records MIDI, not audio.
         shell.toggle_record();
-        shell.transport_started();
+        shell.toggle_play(0.0);
         assert_eq!(shell.take_record_request(), None);
-        shell.transport_stopped();
+        shell.toggle_play(0.0);
 
         shell.song_mode = true;
         let pattern = shell.project.patterns[0].id;
         shell.edit(Command::SetClips(vec![Clip {
-            track: 0,
-            start: 0,
+            track: 2,
+            start: 16,
             length: 16,
             source: ClipSource::Pattern(pattern),
         }]));
-        shell.transport_started();
+        shell.playlist.marker = 16;
+        shell.playlist.record_track = Some(2);
+        shell.toggle_play(0.0);
         assert_eq!(shell.take_record_request(), Some(RecordRequest::Start));
         assert!(shell.is_recording_audio());
-        shell.transport_stopped();
+        assert!(!shell.transport.playing, "waits for the input to open");
+        // 120 BPM: a one-bar count-in is 2 s of input to leave out.
+        assert!((shell.record_skip_seconds() - 2.0).abs() < 1e-9);
+        shell.audio_take_started();
+        assert!(shell.transport.playing);
+        assert!(shell.transport.steps_at < 0.0, "count-in first");
+        assert_eq!(shell.song_range(), (16, 16 + nomus_engine::MAX_SONG_STEPS));
+        shell.toggle_play(1.0);
         assert_eq!(shell.take_record_request(), Some(RecordRequest::Stop));
-        // 2 s at 120 BPM = 16 steps; track 0 is taken there, so it lands on track 1.
+        // 2 s at 120 BPM = 16 steps; track 2 is taken there, so it lands on track 3.
         shell.add_recorded_clip(Path::new("/tmp/take.wav"), 2.0);
         assert!(!shell.is_recording_audio());
         let clip = shell.project.playlist.clips.last().unwrap().clone();
-        assert_eq!((clip.track, clip.start, clip.length), (1, 0, 16));
+        assert_eq!((clip.track, clip.start, clip.length), (3, 16, 16));
+        assert_eq!(shell.playlist.record_track, Some(2), "the choice stays");
         shell.history.undo(&mut shell.project);
         assert_eq!(shell.project.playlist.clips.len(), 1);
+    }
+
+    #[test]
+    fn playback_starts_at_the_marker() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        shell.song_mode = true;
+        shell.set_marker(32);
+        shell.toggle_play(0.0);
+        let (from, to) = shell.song_range();
+        assert_eq!(from, 32);
+        assert!(to > from);
+        assert_eq!(shell.song_step(0.0), Some(32.0));
+        assert_eq!(shell.song_step(1.0), Some(36.0));
     }
 
     #[test]

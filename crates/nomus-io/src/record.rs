@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -63,7 +63,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn spawn(mut input: Consumer<f32>, path: &Path, sample_rate: u32) -> Result<Self, RecordError> {
+    /// `skip` samples at the start are read but not written (a count-in).
+    fn spawn(
+        mut input: Consumer<f32>,
+        path: &Path,
+        sample_rate: u32,
+        mut skip: u64,
+    ) -> Result<Self, RecordError> {
         let err = {
             let path = path.to_path_buf();
             move |e: &dyn std::fmt::Display| RecordError::Write {
@@ -90,6 +96,10 @@ impl Writer {
                     if n > 0 {
                         let chunk = input.read_chunk(n).map_err(|e| err(&e))?;
                         for s in chunk {
+                            if skip > 0 {
+                                skip -= 1;
+                                continue;
+                            }
                             wav.write_sample(s).map_err(|e| err(&e))?;
                             samples += 1;
                         }
@@ -126,6 +136,8 @@ pub struct Recording {
     path: PathBuf,
     sample_rate: u32,
     overruns: Arc<AtomicU64>,
+    /// Input peak since the last [`Recording::take_peak`], as `f32` bits.
+    peak: Arc<AtomicU32>,
 }
 
 impl std::fmt::Debug for Recording {
@@ -164,6 +176,16 @@ impl Recording {
     /// Like [`Recording::start`], on the input named `device` (from
     /// [`Recording::input_names`]); the default input when `None` or not found.
     pub fn start_on(path: &Path, device: Option<&str>) -> Result<Self, RecordError> {
+        Self::start_skipping(path, device, 0.0)
+    }
+
+    /// Like [`Recording::start_on`], leaving out the first `skip_seconds` of input (the
+    /// count-in played before the take's position).
+    pub fn start_skipping(
+        path: &Path,
+        device: Option<&str>,
+        skip_seconds: f64,
+    ) -> Result<Self, RecordError> {
         let host = cpal::default_host();
         let named =
             device.and_then(|name| host.input_devices().ok()?.find(|d| d.to_string() == name));
@@ -180,11 +202,17 @@ impl Recording {
         let sample_rate = config.sample_rate;
         let channels = usize::from(config.channels).max(1);
         let (mut tx, rx) = RingBuffer::new(sample_rate as usize * 2 * BUFFER_SECONDS);
-        let writer = Writer::spawn(rx, path, sample_rate)?;
+        let skip = (skip_seconds.max(0.0) * f64::from(sample_rate)) as u64 * 2;
+        let writer = Writer::spawn(rx, path, sample_rate, skip)?;
         let overruns = Arc::new(AtomicU64::new(0));
         let overruns_rt = Arc::clone(&overruns);
+        let peak = Arc::new(AtomicU32::new(0));
+        let peak_rt = Arc::clone(&peak);
         let callback = move |data: &[f32], _: &cpal::InputCallbackInfo| {
             let frames = data.len() / channels;
+            let loudest = data.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            // Non-negative floats order like their bit patterns.
+            peak_rt.fetch_max(loudest.to_bits(), Ordering::Relaxed);
             match tx.write_chunk_uninit(frames * 2) {
                 Ok(chunk) => {
                     let stereo = data.chunks_exact(channels).flat_map(|f| {
@@ -218,7 +246,14 @@ impl Recording {
             path: path.to_path_buf(),
             sample_rate,
             overruns,
+            peak,
         })
+    }
+
+    /// The loudest input sample since the last call (`0.0..`, 1.0 = full scale), for a
+    /// level meter.
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Ordering::Relaxed))
     }
 
     /// Stops the input and finalizes the file.
@@ -242,7 +277,7 @@ mod tests {
     fn writer_drains_the_ring_into_a_wav_file() {
         let path = std::env::temp_dir().join(format!("nomus-rec-{}.wav", std::process::id()));
         let (mut tx, rx) = RingBuffer::new(64);
-        let writer = Writer::spawn(rx, &path, 44_100).unwrap();
+        let writer = Writer::spawn(rx, &path, 44_100, 0).unwrap();
         let mut pushed = Vec::new();
         for i in 0..1_001 {
             let s = i as f32 / 1000.0;
@@ -258,6 +293,21 @@ mod tests {
         let got: Vec<f32> = r.samples::<f32>().map(Result::unwrap).collect();
         assert_eq!(&got[..pushed.len()], &pushed[..]);
         assert_eq!(got[pushed.len()], 0.0);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn writer_skips_the_count_in() {
+        let path = std::env::temp_dir().join(format!("nomus-skip-{}.wav", std::process::id()));
+        let (mut tx, rx) = RingBuffer::new(64);
+        let writer = Writer::spawn(rx, &path, 44_100, 4).unwrap();
+        for i in 0..10 {
+            tx.push(i as f32).unwrap();
+        }
+        assert_eq!(writer.finish().unwrap(), 3);
+        let mut r = hound::WavReader::open(&path).unwrap();
+        let got: Vec<f32> = r.samples::<f32>().map(Result::unwrap).collect();
+        assert_eq!(got, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
         std::fs::remove_file(&path).ok();
     }
 }

@@ -360,6 +360,10 @@ pub struct PlanChannel {
     pub notes: Vec<PlanNote>,
     /// Mixer track the channel feeds (`0` = master).
     pub insert: u8,
+    /// `Some` for an audio clip: the sample starts this many frames in (the clip began
+    /// before the plan does) and each note's length gates it, so a clip stops at its
+    /// right edge.
+    pub clip_offset: Option<u32>,
 }
 
 /// Everything the audio thread needs, precomputed off-thread.
@@ -610,6 +614,7 @@ impl RenderPlan {
                     steps,
                     notes,
                     insert: ch.insert.min(MIXER_INSERTS),
+                    clip_offset: None,
                 }
             })
             .collect();
@@ -650,6 +655,9 @@ fn channel_base(
     (voice, l, r)
 }
 
+/// Key of an audio clip's note (unused by the sampler, kept for readability).
+const STEP_KEY_CLIP: u8 = 60;
+
 /// Longest song the engine plays, in steps (the plan length is a `u16`).
 pub const MAX_SONG_STEPS: u32 = u16::MAX as u32;
 
@@ -660,15 +668,27 @@ impl RenderPlan {
     /// whole song, so the engine plays a song exactly like a (long) pattern.
     ///
     /// Overlapping clips on the same channel merge (louder step wins). Notes are cut at
-    /// their clip's end. Audio clips play their whole file from the clip start.
+    /// their clip's end. Audio clips play from the clip start to its right edge.
     pub fn compile_song(
         project: &Project,
         samples: &dyn Fn(&str) -> Option<Arc<SampleData>>,
     ) -> Self {
-        let (from, to) = project
+        let range = project
             .playlist
             .loop_region
             .unwrap_or((0, project.song_length()));
+        Self::compile_song_range(project, range, samples)
+    }
+
+    /// Like [`RenderPlan::compile_song`], for the steps `from..to` of the Playlist (for
+    /// example from the song position marker, or past the song end while recording).
+    /// Audio clips that start before `from` play from the matching point of their file.
+    #[allow(clippy::too_many_lines)] // one pass over the clips, one arm per clip kind
+    pub fn compile_song_range(
+        project: &Project,
+        (from, to): (u32, u32),
+        samples: &dyn Fn(&str) -> Option<Arc<SampleData>>,
+    ) -> Self {
         let to = to.min(from.saturating_add(MAX_SONG_STEPS)).max(from + 1);
         let len = to - from;
         let tick = |step: u32| u64::from(step) * u64::from(TICKS_PER_STEP);
@@ -685,6 +705,7 @@ impl RenderPlan {
                     steps: vec![0.0; len as usize],
                     notes: Vec::new(),
                     insert: ch.insert.min(MIXER_INSERTS),
+                    clip_offset: None,
                 }
             })
             .collect();
@@ -735,18 +756,31 @@ impl RenderPlan {
                 }
                 nomus_core::ClipSource::Automation { .. } => {}
                 nomus_core::ClipSource::Audio { path } => {
-                    if clip.start < from || channels.len() >= MAX_CHANNELS {
+                    if channels.len() >= MAX_CHANNELS {
                         continue;
                     }
-                    let mut steps = vec![0.0; len as usize];
-                    steps[(clip.start - from) as usize] = 1.0;
+                    let sample = samples(path);
+                    let start = clip.start.max(from);
+                    // Frames of the file already behind us when the plan starts.
+                    let offset = sample.as_ref().map_or(0, |s| {
+                        let seconds =
+                            f64::from(start - clip.start) * 15.0 / f64::from(project.bpm.max(1.0));
+                        (seconds * f64::from(s.sample_rate)) as u32
+                    });
+                    let end = clip.end().min(to);
                     channels.push(PlanChannel {
-                        voice: PlanVoice::Sampler(samples(path)),
+                        voice: PlanVoice::Sampler(sample),
                         gain_l: 1.0,
                         gain_r: 1.0,
-                        steps,
-                        notes: Vec::new(),
+                        steps: vec![0.0; len as usize],
+                        notes: vec![PlanNote {
+                            start: ((start - from) * TICKS_PER_STEP),
+                            length: ((end - start) * TICKS_PER_STEP).max(1),
+                            key: STEP_KEY_CLIP,
+                            velocity: 1.0,
+                        }],
                         insert: 0,
+                        clip_offset: Some(offset),
                     });
                 }
             }

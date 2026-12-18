@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nomus_core::{Clip, ClipSource, Command, Note, Project};
+use nomus_core::{Clip, ClipSource, Command, Note, Project, TICKS_PER_STEP};
 use nomus_engine::{PlanVoice, RenderPlan, SampleData};
 
 fn clip(track: u16, start: u32, length: u32, source: ClipSource) -> Clip {
@@ -137,8 +137,23 @@ fn audio_clips_become_one_shot_sampler_channels() {
     assert_eq!(plan.channels.len(), p.channels.len() + 1);
     let audio = plan.channels.last().unwrap();
     assert!(matches!(audio.voice, PlanVoice::Sampler(Some(_))));
-    let hits: Vec<usize> = (0..16).filter(|&i| audio.steps[i] > 0.0).collect();
-    assert_eq!(hits, [4]);
+    assert!(audio.steps.iter().all(|v| *v == 0.0));
+    let n = audio.notes[0];
+    assert_eq!(
+        (n.start, n.length),
+        (4 * TICKS_PER_STEP, 8 * TICKS_PER_STEP)
+    );
+    assert_eq!(audio.clip_offset, Some(0));
+
+    // Starting inside the clip (the song position marker at step 6) plays the file from
+    // the matching point: 2 steps at 120 BPM = 0.25 s = 12 000 frames.
+    let plan = RenderPlan::compile_song_range(&p, (6, 16), &|path| {
+        (path == "loop.wav").then(|| sample.clone())
+    });
+    let audio = plan.channels.last().unwrap();
+    let n = audio.notes[0];
+    assert_eq!((n.start, n.length), (0, 6 * TICKS_PER_STEP));
+    assert_eq!(audio.clip_offset, Some(12_000));
 }
 
 #[test]

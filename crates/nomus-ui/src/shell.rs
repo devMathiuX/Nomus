@@ -257,6 +257,9 @@ pub struct Shell {
     pattern: PatternId,
     browser_open: bool,
     about_open: bool,
+    settings_open: bool,
+    /// `egui` time of the current frame.
+    frame_time: f64,
     /// The user asked to check for updates (from the About window).
     update_check_requested: bool,
     reduce_motion: bool,
@@ -319,6 +322,8 @@ impl Shell {
             pattern,
             browser_open: true,
             about_open: false,
+            settings_open: false,
+            frame_time: 0.0,
             update_check_requested: false,
             reduce_motion: false,
             palette_state: command_palette::PaletteState::default(),
@@ -485,20 +490,41 @@ impl Shell {
     }
 
     fn toggle_play(&mut self, now: f64) {
-        let playing = !self.transport.playing;
-        self.transport = Transport {
-            playing,
-            started_at: now,
-            steps_at: 0.0,
-        };
-        if playing {
-            self.sync_engine();
-            self.send(EngineCommand::Play);
-            self.transport_started();
-        } else {
+        if self.transport.playing {
+            self.transport = Transport {
+                playing: false,
+                started_at: now,
+                steps_at: 0.0,
+            };
             self.transport_stopped();
             self.send(EngineCommand::Stop);
+        } else if self.is_recording_audio() {
+            // The input never opened: forget the take.
+            self.cancel_audio_take();
+        } else if self.record.armed && self.song_mode {
+            self.begin_audio_take();
+        } else {
+            self.stop_preview();
+            if self.song_mode {
+                self.playlist.play_from = self.playlist.marker;
+                self.plan_dirty = true;
+            }
+            self.start_transport(now, 0);
         }
+    }
+
+    /// Starts the engine from the beginning of the plan after `count_in` steps of clicks.
+    fn start_transport(&mut self, now: f64, count_in: u32) {
+        self.transport = Transport {
+            playing: true,
+            started_at: now,
+            steps_at: -f64::from(count_in),
+        };
+        self.sync_engine();
+        if count_in > 0 {
+            self.send(EngineCommand::CountIn(count_in));
+        }
+        self.send(EngineCommand::Play);
     }
 
     fn undo(&mut self) {
@@ -521,6 +547,7 @@ impl Shell {
     /// Draws one frame. Requests repaints only while something moves.
     pub fn ui(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
+        self.frame_time = now;
         self.poll_engine(now);
         self.handle_palette_shortcut(ui);
         if !self.palette_state_open() {
@@ -557,7 +584,7 @@ impl Shell {
             .show(ui, |ui| {
                 self.tabs(ui);
                 ui.add_space(6.0);
-                egui::Frame::new()
+                let framed = egui::Frame::new()
                     .fill(self.palette.bg_surface)
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(12.0)
@@ -570,6 +597,14 @@ impl Shell {
                             Tab::Mixer => self.mixer(ui),
                         }
                     });
+                // A file dragged from the browser onto the Channel Rack: a sampler channel.
+                if self.tab == Tab::ChannelRack
+                    && let Some(payload) = framed
+                        .response
+                        .dnd_release_payload::<browser::DraggedSample>()
+                {
+                    self.add_sampler_channel(&payload.0);
+                }
             });
 
         if self.tab != Tab::Playlist {
@@ -584,6 +619,7 @@ impl Shell {
         self.effect_window(ui);
         self.automation_window(ui);
         self.command_palette(ui);
+        self.settings_window(ui);
         self.shortcuts_window(ui);
 
         self.sync_engine();
@@ -683,7 +719,13 @@ impl Shell {
             self.time_signature(ui);
             self.swing_knob(ui);
 
-            let steps = (beat * 4.0).floor() as u64;
+            let steps = if self.song_mode {
+                self.song_step(beat)
+                    .unwrap_or(f64::from(self.playlist.play_from))
+                    .floor() as u64
+            } else {
+                (beat * 4.0).floor() as u64
+            };
             let bar = steps / 16 + 1;
             let beat_in_bar = (steps / 4) % 4 + 1;
             let step = steps % 4 + 1;
@@ -695,6 +737,14 @@ impl Shell {
             .on_hover_text("Bar : beat : step");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("Settings")
+                    .on_hover_text("Theme, motion and keyboard shortcuts")
+                    .clicked()
+                {
+                    self.settings_open = !self.settings_open;
+                }
+                ui.add_space(8.0);
                 let (dsp, tip) = if self.engine.is_some() {
                     (
                         format!("DSP {:>3.0}%", self.dsp_load * 100.0),
@@ -826,23 +876,43 @@ impl Shell {
         } else {
             self.sample_browser(ui);
         }
-        ui.add_space(12.0);
-        if ui
-            .checkbox(&mut self.reduce_motion, "Reduce motion")
-            .changed()
-        {
-            self.keys.settings_changed = true;
+    }
+
+    /// The Settings window: appearance and keyboard shortcuts.
+    fn settings_window(&mut self, ui: &mut Ui) {
+        if !self.settings_open {
+            return;
         }
-        if ui.button("Keyboard shortcuts…").clicked() {
-            self.keys.open = true;
-        }
-        let mut light = !self.palette.dark;
-        if ui
-            .checkbox(&mut light, "Light theme (Nomus Paper)")
-            .changed()
-        {
-            self.set_light_theme(ui.ctx(), light);
-        }
+        let mut open = true;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                let p = self.palette;
+                ui.label(RichText::new("APPEARANCE").size(11.0).color(p.text_muted));
+                let mut light = !self.palette.dark;
+                ui.horizontal(|ui| {
+                    ui.label("Theme");
+                    ui.selectable_value(&mut light, false, "Dark");
+                    ui.selectable_value(&mut light, true, "Light (Nomus Paper)");
+                });
+                if light == self.palette.dark {
+                    self.set_light_theme(ui.ctx(), light);
+                }
+                if ui
+                    .checkbox(&mut self.reduce_motion, "Reduce motion")
+                    .changed()
+                {
+                    self.keys.settings_changed = true;
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new("KEYBOARD").size(11.0).color(p.text_muted));
+                if ui.button("Keyboard shortcuts…").clicked() {
+                    self.keys.open = true;
+                }
+            });
+        self.settings_open = open;
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
