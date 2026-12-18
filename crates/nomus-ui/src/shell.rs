@@ -615,26 +615,39 @@ impl Shell {
     /// Play, stop, record-arm and metronome buttons.
     fn transport_buttons(&mut self, ui: &mut Ui, now: f64) {
         let p = self.palette;
+        let keys = |a| {
+            let k = self.keymap.hint(ui.ctx(), a);
+            if k.is_empty() {
+                String::new()
+            } else {
+                format!(" ({k})")
+            }
+        };
+        let (play_keys, rec_keys, metro_keys) = (
+            keys(command_palette::Action::PlayStop),
+            keys(command_palette::Action::ToggleRecord),
+            keys(command_palette::Action::ToggleMetronome),
+        );
         let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 26.0)
-            .on_hover_text("Play / pause (Space)");
+            .on_hover_text(format!("Play / pause{play_keys}"));
         if play.clicked() && !self.transport.playing {
             self.toggle_play(now);
         }
-        let stop =
-            widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0).on_hover_text("Stop (Space)");
+        let stop = widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0)
+            .on_hover_text(format!("Stop{play_keys}"));
         if stop.clicked() && self.transport.playing {
             self.toggle_play(now);
         }
         let rec = widgets::glyph_button(ui, &p, Glyph::Record, self.record.armed, 26.0)
-            .on_hover_text(
-                "Record arm (R). Pattern mode: MIDI notes into the pattern. \
-                 Song mode: the audio input, as a clip where playback starts.",
-            );
+            .on_hover_text(format!(
+                "Record arm{rec_keys}. Pattern mode: MIDI notes into the pattern. \
+                 Song mode: the audio input, as a clip where playback starts."
+            ));
         if rec.clicked() {
             self.toggle_record();
         }
         let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
-            .on_hover_text("Metronome (M)");
+            .on_hover_text(format!("Metronome{metro_keys}"));
         if metro.clicked() {
             self.toggle_metronome();
         }
@@ -814,7 +827,12 @@ impl Shell {
             self.sample_browser(ui);
         }
         ui.add_space(12.0);
-        ui.checkbox(&mut self.reduce_motion, "Reduce motion");
+        if ui
+            .checkbox(&mut self.reduce_motion, "Reduce motion")
+            .changed()
+        {
+            self.keys.settings_changed = true;
+        }
         if ui.button("Keyboard shortcuts…").clicked() {
             self.keys.open = true;
         }
@@ -823,12 +841,7 @@ impl Shell {
             .checkbox(&mut light, "Light theme (Nomus Paper)")
             .changed()
         {
-            self.palette = if light {
-                Palette::PAPER
-            } else {
-                Palette::NIGHT
-            };
-            theme::apply(ui.ctx(), &self.palette);
+            self.set_light_theme(ui.ctx(), light);
         }
     }
 

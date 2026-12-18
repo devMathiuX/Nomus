@@ -95,22 +95,36 @@ impl Session {
         }
     }
 
-    fn keymap_path(&self) -> Option<PathBuf> {
-        self.dir.as_ref().map(|d| d.join("keymap.txt"))
+    fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir.as_ref()?.join(name)).ok()
+    }
+
+    fn write(&self, name: &str, text: &str, what: &str) {
+        if let Some(dir) = &self.dir
+            && let Err(e) = std::fs::write(dir.join(name), text)
+        {
+            tracing::warn!(error = %e, "could not save the {what}");
+        }
     }
 
     /// The saved keyboard shortcuts (keymap text), if the user changed any.
     pub fn keymap(&self) -> Option<String> {
-        std::fs::read_to_string(self.keymap_path()?).ok()
+        self.read("keymap.txt")
     }
 
     /// Saves the keyboard shortcuts.
     pub fn save_keymap(&self, text: &str) {
-        if let Some(path) = self.keymap_path()
-            && let Err(e) = std::fs::write(&path, text)
-        {
-            tracing::warn!(error = %e, "could not save the keyboard shortcuts");
-        }
+        self.write("keymap.txt", text, "keyboard shortcuts");
+    }
+
+    /// The saved appearance settings (theme, reduce motion), if any.
+    pub fn settings(&self) -> Option<String> {
+        self.read("settings.txt")
+    }
+
+    /// Saves the appearance settings.
+    pub fn save_settings(&self, text: &str) {
+        self.write("settings.txt", text, "settings");
     }
 
     fn lock_path(&self) -> Option<PathBuf> {

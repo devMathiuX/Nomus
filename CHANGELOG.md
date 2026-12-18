@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
   Backspace removes it). A key taken from another command moves. Saved per user in
   `keymap.txt` next to the autosave; menus, tooltips and the palette show the current
   keys.
+- The theme (Nomus Night or Nomus Paper) and "Reduce motion" are remembered between
+  runs. On first start the theme follows the system's light or dark mode.
 
 ## [0.2.0] - 2026-12-18 "Open Door"
 

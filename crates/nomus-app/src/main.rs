@@ -358,6 +358,9 @@ impl eframe::App for NomusApp {
         if let Some(text) = self.shell.take_keymap_change() {
             self.session.save_keymap(&text);
         }
+        if let Some(text) = self.shell.take_settings_change() {
+            self.session.save_settings(&text);
+        }
         self.maybe_autosave(ui.ctx());
     }
 
@@ -459,6 +462,7 @@ fn main() -> Result<()> {
             if let Some(keymap) = session.keymap() {
                 shell.load_keymap(&keymap);
             }
+            shell.load_settings(&cc.egui_ctx, session.settings().as_deref());
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
             shell.set_plugin_backend(Box::new(plugins::ClapBackend::default()));
             // A project given on the command line (double-click on a .nomus file) wins

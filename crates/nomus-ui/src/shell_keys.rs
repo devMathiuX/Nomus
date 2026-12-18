@@ -1,5 +1,6 @@
 //! Customizable keyboard shortcuts: the keymap, its text format, the dispatcher that runs
-//! bound actions, and the "Keyboard shortcuts" editor window.
+//! bound actions, and the "Keyboard shortcuts" editor window. Also the other per-user
+//! preferences the app saves next to the keymap (theme, reduce motion).
 //!
 //! Every command-palette [`Action`] can be bound. The keymap is saved as plain text, one
 //! `action = shortcut` line per binding (`redo = Cmd+Shift+Z`). An action written with
@@ -12,6 +13,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText, Ui, vec2};
 
 use super::command_palette::{ACTIONS, Action};
 use super::{Shell, Tab};
+use crate::theme::{self, Palette};
 
 /// Actions and their shortcuts. An action may have several (Redo has two by default).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,6 +206,8 @@ pub(super) struct KeysState {
     capturing: Option<Action>,
     /// The keymap changed since the app last saved it.
     pub(super) changed: bool,
+    /// Theme or reduce-motion changed since the app last saved them.
+    pub(super) settings_changed: bool,
 }
 
 impl KeysState {
@@ -290,6 +294,50 @@ impl Shell {
     /// Replaces the keymap with one saved by [`take_keymap_change`](Self::take_keymap_change).
     pub fn load_keymap(&mut self, text: &str) {
         self.keymap = Keymap::from_text(text);
+    }
+
+    /// Switches between Nomus Paper (`light`) and Nomus Night.
+    pub(super) fn set_light_theme(&mut self, ctx: &egui::Context, light: bool) {
+        self.palette = if light {
+            Palette::PAPER
+        } else {
+            Palette::NIGHT
+        };
+        theme::apply(ctx, &self.palette);
+        self.keys.settings_changed = true;
+    }
+
+    /// Appearance settings for the app to save (`theme = light`, `reduce_motion = true`),
+    /// when they changed since the last call.
+    pub fn take_settings_change(&mut self) -> Option<String> {
+        std::mem::take(&mut self.keys.settings_changed).then(|| {
+            format!(
+                "theme = {}\nreduce_motion = {}\n",
+                if self.palette.dark { "dark" } else { "light" },
+                self.reduce_motion
+            )
+        })
+    }
+
+    /// Restores settings saved by [`take_settings_change`](Self::take_settings_change).
+    /// With nothing saved (`None`), the theme follows the system's light or dark mode.
+    pub fn load_settings(&mut self, ctx: &egui::Context, text: Option<&str>) {
+        let value = |key: &str| {
+            text?.lines().find_map(|l| {
+                let (k, v) = l.split_once('=')?;
+                (k.trim() == key).then(|| v.trim().to_owned())
+            })
+        };
+        let light = match value("theme").as_deref() {
+            Some("light") => true,
+            Some("dark") => false,
+            _ => ctx.system_theme() == Some(egui::Theme::Light),
+        };
+        self.reduce_motion = value("reduce_motion").as_deref() == Some("true");
+        if light == self.palette.dark {
+            self.set_light_theme(ctx, light);
+        }
+        self.keys.settings_changed = false;
     }
 
     /// The "Keyboard shortcuts" window.
@@ -440,5 +488,25 @@ mod tests {
             .position(|(a, _)| *a == Action::Undo)
             .unwrap();
         assert!(redo < undo);
+    }
+
+    #[test]
+    fn appearance_settings_round_trip() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::new(), None);
+        shell.set_light_theme(&ctx, true);
+        shell.reduce_motion = true;
+        let text = shell.take_settings_change().expect("changed");
+        assert!(shell.take_settings_change().is_none(), "taken once");
+
+        let mut other = Shell::new(&ctx, nomus_core::Project::new(), None);
+        other.load_settings(&ctx, Some(&text));
+        assert!(!other.palette.dark && other.reduce_motion);
+        assert!(
+            other.take_settings_change().is_none(),
+            "loading is not a change"
+        );
+        other.load_settings(&ctx, Some("theme = dark\n"));
+        assert!(other.palette.dark && !other.reduce_motion);
     }
 }

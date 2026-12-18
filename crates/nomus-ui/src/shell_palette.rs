@@ -4,7 +4,6 @@
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, Ui, vec2};
 
 use super::{FileRequest, Shell, Tab};
-use crate::theme::{self, Palette};
 
 const OPEN_PALETTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
 
@@ -294,15 +293,11 @@ impl Shell {
                 self.plugins.showing = true;
                 self.browser_open = true;
             }
-            Action::ToggleTheme => {
-                self.palette = if self.palette.dark {
-                    Palette::PAPER
-                } else {
-                    Palette::NIGHT
-                };
-                theme::apply(ui.ctx(), &self.palette);
+            Action::ToggleTheme => self.set_light_theme(ui.ctx(), self.palette.dark),
+            Action::ToggleReduceMotion => {
+                self.reduce_motion = !self.reduce_motion;
+                self.keys.settings_changed = true;
             }
-            Action::ToggleReduceMotion => self.reduce_motion = !self.reduce_motion,
             Action::CheckUpdates => self.update_check_requested = true,
             Action::About => self.about_open = true,
         }
