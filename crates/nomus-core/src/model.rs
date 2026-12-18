@@ -183,7 +183,32 @@ pub enum Instrument {
         id: String,
         /// Display name, kept so the project reads well when the plugin is missing.
         name: String,
+        /// The plugin's saved state (opaque bytes), captured when the project is saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<PluginState>,
     },
+}
+
+/// Opaque plugin state bytes, stored as base64 text in project files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginState(pub Vec<u8>);
+
+impl Serialize for PluginState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use base64::Engine as _;
+        s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for PluginState {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use base64::Engine as _;
+        let text = String::deserialize(d)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(text.as_bytes())
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 /// A row in the Channel Rack: one instrument with its own volume and pan.

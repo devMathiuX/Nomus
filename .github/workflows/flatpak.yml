@@ -1,0 +1,54 @@
+name: flatpak
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "packaging/flatpak/**"
+      - "packaging/linux/**"
+      - "Cargo.lock"
+      - ".github/workflows/flatpak.yml"
+  pull_request:
+    paths:
+      - "packaging/flatpak/**"
+      - ".github/workflows/flatpak.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder python3-aiohttp python3-tomlkit
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Generate cargo sources
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+      - name: Build
+        run: |
+          flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse \
+            --force-clean --repo=repo build-flatpak \
+            packaging/flatpak/io.github.devmathiux.Nomus.yml
+          flatpak build-bundle repo nomus.flatpak io.github.devmathiux.Nomus \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nomus-flatpak
+          path: nomus.flatpak
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cp nomus.flatpak "nomus-$version-x86_64.flatpak"
+          gh release upload "$GITHUB_REF_NAME" "nomus-$version-x86_64.flatpak" --clobber \
+            --repo "$GITHUB_REPOSITORY" || echo "No release yet; bundle kept as artifact"

@@ -115,6 +115,7 @@ fn plugin_project() -> (ChannelId, RenderPlan) {
             Instrument::Plugin {
                 id: "org.nomus.test.dcgate".into(),
                 name: "DC Gate".into(),
+                state: None,
             },
         ),
         rows: vec![],
@@ -195,4 +196,48 @@ fn long_host_buffers_are_split_into_plugin_blocks() {
     assert_no_alloc(|| engine.process(&mut l, &mut r));
     assert!(l[5_249] > 0.0 && l[5_250] == 0.0);
     assert!(l[23_999] == 0.0 && l[24_000] > 0.0);
+}
+
+/// Offline plugin source for the export test: one hosted instance per voice.
+#[derive(Default)]
+struct Offline {
+    hosts: Vec<HostedPlugin>,
+    retired: usize,
+}
+
+impl nomus_engine::OfflinePlugins for Offline {
+    fn voices(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<(ChannelId, PluginVoice)> {
+        plan.channels
+            .iter()
+            .filter_map(|c| match c.voice {
+                nomus_engine::PlanVoice::Plugin(id) => Some(id),
+                _ => None,
+            })
+            .map(|id| {
+                let mut host = hosted();
+                let p = host.activate(f64::from(sample_rate)).unwrap();
+                self.hosts.push(host);
+                (id, PluginVoice::new(p, self.hosts.len() as u64 - 1))
+            })
+            .collect()
+    }
+
+    fn retire(&mut self, voice: PluginVoice) {
+        let tag = voice.tag() as usize;
+        self.hosts[tag].deactivate(voice.into_processor());
+        self.retired += 1;
+    }
+}
+
+#[test]
+fn offline_renders_include_plugins_and_return_them() {
+    let (_, plan) = plugin_project();
+    let mut offline = Offline::default();
+    let (l, _) =
+        nomus_engine::render_offline_with(plan.clone(), SR, 30_000, 512, None, &mut offline);
+    assert!(l[0] > 0.0 && l[5_250] == 0.0 && l[24_000] > 0.0);
+    assert_eq!(offline.retired, 1, "the voice came back");
+    // Without plugins the channel is silent.
+    let (l, _) = nomus_engine::render_offline(plan, SR, 30_000, 512);
+    assert!(l.iter().all(|s| *s == 0.0));
 }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub use clack_host::entry::PluginEntry;
 use thiserror::Error;
 
+mod editor;
 mod host;
 
 pub use host::{ClapProcessor, HostRequests, HostedPlugin, MAX_BLOCK, NoteEvent};
@@ -64,6 +65,12 @@ pub enum ScanError {
         /// Underlying error.
         message: String,
     },
+    /// The plugin failed to save or load its state.
+    #[error("plugin state: {0}")]
+    State(String),
+    /// The plugin's editor window could not be opened.
+    #[error("plugin editor: {0}")]
+    Editor(String),
 }
 
 /// Directories searched for `.clap` bundles, in order: entries of the `CLAP_PATH`

@@ -6,3 +6,8 @@
 /fuzz/corpus
 /fuzz/artifacts
 .DS_Store
+
+# Flatpak build outputs
+packaging/flatpak/cargo-sources.json
+build-flatpak/
+.flatpak-builder/

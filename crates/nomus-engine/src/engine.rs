@@ -912,6 +912,66 @@ pub fn render_offline_steps(
     render(plan, sample_rate, frames, block, Some(steps))
 }
 
+/// Creates fresh plugin instances for offline renders (export) and takes them back.
+pub trait OfflinePlugins {
+    /// One new, activated voice for each plugin channel of `plan` that can be rendered.
+    fn voices(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<(ChannelId, PluginVoice)>;
+    /// Takes back a voice after the render (deactivate its instance).
+    fn retire(&mut self, voice: PluginVoice);
+}
+
+/// [`OfflinePlugins`] for renders without plugins: plugin channels stay silent.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPlugins;
+
+impl OfflinePlugins for NoPlugins {
+    fn voices(&mut self, _: &RenderPlan, _: f32) -> Vec<(ChannelId, PluginVoice)> {
+        Vec::new()
+    }
+
+    fn retire(&mut self, _: PluginVoice) {}
+}
+
+/// Like [`render_offline_steps`] (or [`render_offline`] when `steps` is `None`), with
+/// plugin channels rendered by voices from `plugins`.
+pub fn render_offline_with(
+    plan: RenderPlan,
+    sample_rate: f32,
+    frames: usize,
+    block: usize,
+    steps: Option<u64>,
+    plugins: &mut dyn OfflinePlugins,
+) -> (Vec<f32>, Vec<f32>) {
+    let voices = plugins.voices(&plan, sample_rate);
+    let (mut engine, mut handle) = Engine::new(sample_rate);
+    engine.stop_at_step = steps;
+    let mut channels = Vec::with_capacity(voices.len());
+    for (channel, voice) in voices {
+        channels.push(channel);
+        if let Err(EngineCommand::SetPlugin {
+            voice: Some(voice), ..
+        }) = handle.send(EngineCommand::SetPlugin {
+            channel,
+            voice: Some(Box::new(voice)),
+        }) {
+            plugins.retire(*voice);
+        }
+    }
+    let out = render_with(&mut engine, &mut handle, plan, sample_rate, frames, block);
+    for channel in channels {
+        let _ = handle.send(EngineCommand::SetPlugin {
+            channel,
+            voice: None,
+        });
+        // Let the engine take the command and return the voice.
+        engine.process(&mut [], &mut []);
+        for v in handle.take_retired_plugins() {
+            plugins.retire(v);
+        }
+    }
+    out
+}
+
 fn render(
     plan: RenderPlan,
     sample_rate: f32,
@@ -921,6 +981,17 @@ fn render(
 ) -> (Vec<f32>, Vec<f32>) {
     let (mut engine, mut handle) = Engine::new(sample_rate);
     engine.stop_at_step = stop_at_step;
+    render_with(&mut engine, &mut handle, plan, sample_rate, frames, block)
+}
+
+fn render_with(
+    engine: &mut Engine,
+    handle: &mut EngineHandle,
+    plan: RenderPlan,
+    sample_rate: f32,
+    frames: usize,
+    block: usize,
+) -> (Vec<f32>, Vec<f32>) {
     for cmd in FxSync::default().commands(&plan, sample_rate) {
         let _ = handle.send(cmd);
     }

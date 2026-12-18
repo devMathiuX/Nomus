@@ -166,3 +166,30 @@ fn v2_files_without_notes_still_load() {
     let p = from_str(&v2).unwrap();
     assert!(p.patterns[0].notes.is_empty());
 }
+
+#[test]
+fn plugin_channels_keep_their_state_as_base64() {
+    use nomus_core::{Channel, ChannelId, Instrument, PluginState};
+    let mut p = nomus_core::Project::new();
+    let plugin = |state| Instrument::Plugin {
+        id: "org.example.synth".into(),
+        name: "Synth".into(),
+        state,
+    };
+    p.channels.push(Channel::new(
+        ChannelId(900),
+        "With state",
+        plugin(Some(PluginState(vec![0, 1, 2, 255]))),
+    ));
+    p.channels
+        .push(Channel::new(ChannelId(901), "Without", plugin(None)));
+    let text = nomus_project::to_string(&p).unwrap();
+    assert!(text.contains("\"AAEC/w==\""), "{text}");
+    assert_eq!(
+        text.matches("state:").count(),
+        1,
+        "no state field when empty"
+    );
+    let back = nomus_project::from_str(&text).unwrap();
+    assert_eq!(back.channels, p.channels);
+}
