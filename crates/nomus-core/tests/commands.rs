@@ -19,6 +19,7 @@ enum Op {
     Color(usize, u8, u8, u8),
     NewPattern,
     ClonePattern(usize),
+    NewVariation(usize),
     RemovePattern(usize),
     AddChannel(usize),
     RemoveChannel(usize),
@@ -49,6 +50,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(a, r, g, b)| Op::Color(a, r, g, b)),
         Just(Op::NewPattern),
         (0usize..8).prop_map(Op::ClonePattern),
+        (0usize..8).prop_map(Op::NewVariation),
         (0usize..8).prop_map(Op::RemovePattern),
         (0usize..8).prop_map(Op::AddChannel),
         (0usize..8).prop_map(Op::RemoveChannel),
@@ -126,6 +128,7 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
         },
         Op::NewPattern => Command::new_pattern(p),
         Op::ClonePattern(a) => Command::clone_pattern(p, pid(p, a))?,
+        Op::NewVariation(a) => Command::new_variation(p, pid(p, a))?,
         Op::RemovePattern(a) => Command::RemovePattern {
             pattern: pid(p, a),
             next_id: None,
@@ -360,4 +363,53 @@ fn notes_are_normalized_and_removed_with_their_channel() {
     assert!(p.pattern(pat).unwrap().notes.is_empty());
     h.undo(&mut p);
     assert_eq!(p, before);
+}
+
+#[test]
+fn variations_form_a_family_and_undo_cleanly() {
+    let mut p = Project::new();
+    let root = p.patterns[0].id;
+    let name = p.patterns[0].name.clone();
+    let other = Command::new_pattern(&p);
+    let mut h = History::new();
+    h.apply(&mut p, other).unwrap();
+    let before = p.clone();
+
+    let b = Command::new_variation(&p, root).unwrap();
+    h.apply(&mut p, b).unwrap();
+    assert_eq!(p.patterns[1].name, format!("{name} · B"));
+    assert_eq!(p.patterns[1].variation_of, Some(root));
+    let b = p.patterns[1].id;
+
+    // A variation of a variation joins the same family, after its last member.
+    let c = Command::new_variation(&p, b).unwrap();
+    h.apply(&mut p, c).unwrap();
+    assert_eq!(p.patterns[2].name, format!("{name} · C"));
+    assert_eq!(p.patterns[2].variation_of, Some(root));
+    let family = p.variations(b);
+    assert_eq!(family, vec![root, b, p.patterns[2].id]);
+    assert_eq!(p.variations(p.patterns[3].id).len(), 1, "unrelated pattern");
+
+    // Removing the root keeps the rest together.
+    h.apply(
+        &mut p,
+        Command::RemovePattern {
+            pattern: root,
+            next_id: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(p.variations(b).len(), 2);
+
+    h.undo(&mut p);
+    h.undo(&mut p);
+    h.undo(&mut p);
+    assert_eq!(p, before);
+}
+
+#[test]
+fn variation_labels_run_from_letters_to_numbers() {
+    assert_eq!(nomus_core::variation_label(0), "A");
+    assert_eq!(nomus_core::variation_label(25), "Z");
+    assert_eq!(nomus_core::variation_label(26), "27");
 }

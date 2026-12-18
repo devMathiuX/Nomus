@@ -30,6 +30,7 @@ pub(super) enum Action {
     Export,
     ExportMidi,
     ImportMidi,
+    NewVariation,
     ScanPlugins,
     ToggleTheme,
     ToggleReduceMotion,
@@ -58,6 +59,7 @@ const ACTIONS: &[(&str, &str, Action)] = &[
     ("Export audio…", "Ctrl+R", Action::Export),
     ("Export pattern as MIDI…", "", Action::ExportMidi),
     ("Import MIDI…", "", Action::ImportMidi),
+    ("New pattern variation", "", Action::NewVariation),
     ("Scan for plugins", "", Action::ScanPlugins),
     ("Toggle light/dark theme", "", Action::ToggleTheme),
     ("Reduce motion on/off", "", Action::ToggleReduceMotion),
@@ -240,6 +242,7 @@ impl Shell {
             Action::Export => self.open_export(),
             Action::ExportMidi => self.export_midi(),
             Action::ImportMidi => self.files.request = Some(FileRequest::ImportMidi),
+            Action::NewVariation => self.add_variation(),
             Action::ScanPlugins => {
                 self.scan_plugins();
                 self.plugins.showing = true;

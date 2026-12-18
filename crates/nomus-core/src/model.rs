@@ -732,6 +732,10 @@ pub struct Pattern {
     /// Piano-roll notes, at most one row per channel, sorted by channel id.
     #[serde(default)]
     pub notes: Vec<NoteRow>,
+    /// The pattern this one is a variation of. Patterns that share the same root (their
+    /// own id when this is `None`) form a variation family; see [`Project::variations`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variation_of: Option<PatternId>,
 }
 
 impl Pattern {
@@ -744,7 +748,13 @@ impl Pattern {
             length: DEFAULT_STEPS,
             rows: Vec::new(),
             notes: Vec::new(),
+            variation_of: None,
         }
+    }
+
+    /// The id shared by every pattern of this pattern's variation family.
+    pub fn family(&self) -> PatternId {
+        self.variation_of.unwrap_or(self.id)
     }
 
     /// Returns the row for `channel`, if the pattern has one.
@@ -765,6 +775,15 @@ impl Pattern {
         self.row(channel)
             .and_then(|r| r.steps.get(index as usize).copied())
             .unwrap_or_default()
+    }
+}
+
+/// The short tag of the `index`-th member of a variation family: `A`..`Z`, then numbers
+/// from 27 on.
+pub fn variation_label(index: usize) -> String {
+    match u8::try_from(index) {
+        Ok(i) if i < 26 => char::from(b'A' + i).to_string(),
+        _ => (index + 1).to_string(),
     }
 }
 
@@ -870,6 +889,19 @@ impl Project {
     /// Looks up a pattern by id.
     pub fn pattern(&self, id: PatternId) -> Option<&Pattern> {
         self.patterns.iter().find(|p| p.id == id)
+    }
+
+    /// The variation family of `id`, in display order (empty if the pattern is unknown).
+    /// A pattern without variations is a family of one.
+    pub fn variations(&self, id: PatternId) -> Vec<PatternId> {
+        let Some(family) = self.pattern(id).map(Pattern::family) else {
+            return Vec::new();
+        };
+        self.patterns
+            .iter()
+            .filter(|p| p.family() == family)
+            .map(|p| p.id)
+            .collect()
     }
 
     /// Whether `channel` should currently be audible, given mute and solo states.

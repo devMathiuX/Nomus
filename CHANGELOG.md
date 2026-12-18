@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 - MIDI files: File > Export pattern as MIDI (type 1, one track per channel; steps
   become C4 notes) and File > Import MIDI (each track with notes becomes a synth
   channel in a new pattern).
+- Pattern variations: `+V` next to the pattern menu (or "New pattern variation" in
+  the palette) copies the current pattern into its variation family (`Verse · B`,
+  `· C`, ...). Lettered chips switch between variations, and Alt+click on a pattern
+  clip in the Playlist cycles it through its family.
 
 ## [0.2.0] - 2026-12-18 "Open Door"
 

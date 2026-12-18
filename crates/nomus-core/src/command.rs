@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::model::{
     Channel, ChannelId, Clip, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, MIXER_INSERTS,
     MixerTrack, Note, NoteRow, Pattern, PatternId, Project, Step, StepRow, TimeSignature,
-    normalize_clips, normalize_notes,
+    normalize_clips, normalize_notes, variation_label,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -297,6 +297,33 @@ impl Command {
             index: index + 1,
             pattern,
         })
+    }
+
+    /// Builds a command that adds a variation of `source`: a copy that joins its variation
+    /// family, inserted after the family's last member and named after the family with
+    /// its letter (`Verse · B`).
+    pub fn new_variation(project: &Project, source: PatternId) -> Result<Self, CoreError> {
+        let family = project.variations(source);
+        let pat = project
+            .pattern(source)
+            .ok_or(CoreError::UnknownPattern(source))?;
+        let last = *family.last().unwrap_or(&source);
+        let index = project
+            .patterns
+            .iter()
+            .position(|p| p.id == last)
+            .map_or(project.patterns.len(), |i| i + 1);
+        let base = project.pattern(family[0]).map_or(pat.name.as_str(), |p| {
+            p.name
+                .rsplit_once(" · ")
+                .filter(|(_, tag)| tag.chars().all(|c| c.is_ascii_alphanumeric()))
+                .map_or(p.name.as_str(), |(b, _)| b)
+        });
+        let mut pattern = pat.clone();
+        pattern.id = PatternId(project.next_id);
+        pattern.name = format!("{base} · {}", variation_label(family.len()));
+        pattern.variation_of = Some(pat.family());
+        Ok(Self::AddPattern { index, pattern })
     }
 
     /// Builds a command that appends a new empty pattern.

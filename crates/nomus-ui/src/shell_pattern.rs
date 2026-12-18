@@ -1,7 +1,7 @@
 //! Pattern management (clone, rename, colour, delete) and the step-count control.
 
 use egui::{Color32, CornerRadius, RichText, Sense, Ui, vec2};
-use nomus_core::{Color, Command, MAX_STEPS};
+use nomus_core::{Color, Command, MAX_STEPS, variation_label};
 
 use super::Shell;
 
@@ -125,6 +125,58 @@ impl Shell {
         }
     }
 
+    /// Lettered chips for the current pattern's variation family (shown only when it has
+    /// more than one member) and a button that adds a variation.
+    pub(super) fn variation_strip(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let family = self.project.variations(self.pattern);
+        if family.len() > 1 {
+            // The toolbar may lay out right to left; keep the letters reading A, B, C.
+            let mut chips: Vec<(usize, &nomus_core::PatternId)> =
+                family.iter().enumerate().collect();
+            if ui.layout().prefer_right_to_left() {
+                chips.reverse();
+            }
+            for (i, id) in chips {
+                let current = *id == self.pattern;
+                let text = RichText::new(variation_label(i))
+                    .monospace()
+                    .size(11.0)
+                    .color(if current { p.bg_base } else { p.text_primary });
+                let mut b = egui::Button::new(text)
+                    .min_size(vec2(18.0, 18.0))
+                    .corner_radius(CornerRadius::same(4));
+                if current {
+                    b = b.fill(p.accent_ion);
+                }
+                let name = self.project.pattern(*id).map_or("", |x| x.name.as_str());
+                if ui.add(b).on_hover_text(name).clicked() {
+                    self.pattern = *id;
+                }
+            }
+        }
+        if ui
+            .button(RichText::new("+V").monospace().size(11.0))
+            .on_hover_text(
+                "New variation of this pattern. Alt+click a pattern clip in the Playlist to \
+                 cycle through its variations.",
+            )
+            .clicked()
+        {
+            self.add_variation();
+        }
+    }
+
+    /// Adds a variation of the current pattern and selects it.
+    pub(super) fn add_variation(&mut self) {
+        if let Ok(cmd) = Command::new_variation(&self.project, self.pattern) {
+            if let Command::AddPattern { pattern, .. } = &cmd {
+                self.pattern = pattern.id;
+            }
+            self.edit(cmd);
+        }
+    }
+
     /// Step-count drag value for the current pattern (one undo step per gesture).
     pub(super) fn steps_control(&mut self, ui: &mut Ui) {
         let p = self.palette;
@@ -166,5 +218,24 @@ impl Shell {
                 self.edit(set(to));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nomus_core::Project;
+
+    use super::Shell;
+
+    #[test]
+    fn new_variation_is_selected_and_undoable() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, Project::with_default_kit(), None);
+        let root = shell.pattern;
+        shell.add_variation();
+        assert_ne!(shell.pattern, root);
+        assert_eq!(shell.project.variations(root), vec![root, shell.pattern]);
+        shell.undo();
+        assert_eq!(shell.project.variations(root), vec![root]);
     }
 }

@@ -482,6 +482,22 @@ impl Shell {
             });
             self.edit(Command::SetClips(out));
         }
+        if resp.clicked()
+            && ui.input(|i| i.modifiers.alt)
+            && let Some(q) = pointer
+            && let Some((i, _)) = hit(clips, visible, step_w, q)
+            && let ClipSource::Pattern(id) = clips[i].source
+        {
+            let family = self.project.variations(id);
+            if family.len() > 1 {
+                let at = family.iter().position(|x| *x == id).unwrap_or(0);
+                let next = family[(at + 1) % family.len()];
+                let mut out = clips.to_vec();
+                out[i].source = ClipSource::Pattern(next);
+                self.pattern = next;
+                self.edit(Command::SetClips(out));
+            }
+        }
         if resp.double_clicked()
             && let Some(q) = pointer
             && let Some((i, _)) = hit(clips, visible, step_w, q)

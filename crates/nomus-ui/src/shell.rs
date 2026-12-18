@@ -757,6 +757,7 @@ impl Shell {
                     .response
                     .on_hover_text("Current pattern");
                 self.pattern_menu(ui);
+                self.variation_strip(ui);
                 if ui.button("+").on_hover_text("New pattern").clicked() {
                     let cmd = Command::new_pattern(&self.project);
                     if let Command::AddPattern { pattern, .. } = &cmd {
