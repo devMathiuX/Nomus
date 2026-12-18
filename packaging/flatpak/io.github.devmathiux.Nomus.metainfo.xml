@@ -42,6 +42,11 @@
     <keyword>beat</keyword>
   </keywords>
   <releases>
+    <release version="0.3.0" date="2026-12-18">
+      <description>
+        <p>Flow: command palette, customizable shortcuts, MIDI import and export, pattern variations, send buses and compressor sidechain, remembered theme.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-18">
       <description>
         <p>Open Door: CLAP instruments and effects with parameter automation, automation clips, audio recording with input choice, drag-and-drop audio, FLAC and stem export, installers.</p>

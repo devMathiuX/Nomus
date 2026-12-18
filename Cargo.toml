@@ -5,7 +5,7 @@ exclude = ["fuzz"]
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
@@ -13,13 +13,13 @@ repository = "https://github.com/devMathiuX/Nomus"
 authors = ["The Nomus contributors"]
 
 [workspace.dependencies]
-nomus-core = { path = "crates/nomus-core", version = "0.2.0" }
-nomus-engine = { path = "crates/nomus-engine", version = "0.2.0" }
-nomus-dsp = { path = "crates/nomus-dsp", version = "0.2.0" }
-nomus-plugins = { path = "crates/nomus-plugins", version = "0.2.0" }
-nomus-io = { path = "crates/nomus-io", version = "0.2.0" }
-nomus-project = { path = "crates/nomus-project", version = "0.2.0" }
-nomus-ui = { path = "crates/nomus-ui", version = "0.2.0" }
+nomus-core = { path = "crates/nomus-core", version = "0.3.0" }
+nomus-engine = { path = "crates/nomus-engine", version = "0.3.0" }
+nomus-dsp = { path = "crates/nomus-dsp", version = "0.3.0" }
+nomus-plugins = { path = "crates/nomus-plugins", version = "0.3.0" }
+nomus-io = { path = "crates/nomus-io", version = "0.3.0" }
+nomus-project = { path = "crates/nomus-project", version = "0.3.0" }
+nomus-ui = { path = "crates/nomus-ui", version = "0.3.0" }
 
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
