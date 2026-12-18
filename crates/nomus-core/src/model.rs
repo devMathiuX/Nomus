@@ -565,6 +565,75 @@ pub enum ClipSource {
         /// Path of the audio file (relative to the project when possible).
         path: String,
     },
+    /// A parameter curve: linear ramps between points, the last value held after them.
+    Automation {
+        /// The parameter it moves.
+        target: AutomationTarget,
+        /// Points sorted by tick (see [`normalize_points`]).
+        points: Vec<AutomationPoint>,
+    },
+}
+
+/// A parameter an automation clip can move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AutomationTarget {
+    /// A channel's volume (`0.0..=1.25`).
+    ChannelVolume(ChannelId),
+    /// A channel's pan (`-1.0..=1.0`).
+    ChannelPan(ChannelId),
+    /// A mixer track's volume (`0` = master).
+    MixerVolume(u8),
+}
+
+impl AutomationTarget {
+    /// The parameter value for a normalized automation value `0.0..=1.0`.
+    pub fn value(self, normalized: f32) -> f32 {
+        let n = normalized.clamp(0.0, 1.0);
+        match self {
+            Self::ChannelVolume(_) | Self::MixerVolume(_) => n * 1.25,
+            Self::ChannelPan(_) => n * 2.0 - 1.0,
+        }
+    }
+
+    /// The normalized automation value `0.0..=1.0` for a parameter value.
+    pub fn normalize(self, value: f32) -> f32 {
+        match self {
+            Self::ChannelVolume(_) | Self::MixerVolume(_) => value / 1.25,
+            Self::ChannelPan(_) => f32::midpoint(value, 1.0),
+        }
+        .clamp(0.0, 1.0)
+    }
+}
+
+/// Largest [`AutomationPoint::value`].
+pub const AUTOMATION_MAX: u16 = 1000;
+
+/// One point of an automation curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AutomationPoint {
+    /// Position in ticks from the clip start ([`TICKS_PER_STEP`] per step).
+    pub tick: u32,
+    /// Normalized value, `0..=AUTOMATION_MAX`.
+    pub value: u16,
+}
+
+impl AutomationPoint {
+    /// The value as `0.0..=1.0`.
+    pub fn normalized(self) -> f32 {
+        f32::from(self.value.min(AUTOMATION_MAX)) / f32::from(AUTOMATION_MAX)
+    }
+}
+
+/// Sorts points by tick, clamps values and keeps one point per tick (the last one).
+pub fn normalize_points(points: &mut Vec<AutomationPoint>) {
+    for p in points.iter_mut() {
+        p.value = p.value.min(AUTOMATION_MAX);
+    }
+    points.sort_by_key(|p| p.tick);
+    // `dedup_by_key` keeps the first of a run; keep the last instead.
+    points.reverse();
+    points.dedup_by_key(|p| p.tick);
+    points.reverse();
 }
 
 /// A clip on the Playlist.
@@ -730,7 +799,7 @@ impl Project {
             .iter()
             .filter(|c| match &c.source {
                 ClipSource::Pattern(id) => self.pattern(*id).is_some(),
-                ClipSource::Audio { .. } => true,
+                ClipSource::Audio { .. } | ClipSource::Automation { .. } => true,
             })
             .map(Clip::end)
             .max()

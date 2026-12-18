@@ -198,3 +198,103 @@ fn stems_split_the_mix_by_mixer_track() {
     .unwrap();
     assert_eq!(RenderPlan::compile(&p, pat).stem_tracks(), vec![0]);
 }
+
+fn automation(target: nomus_core::AutomationTarget, points: &[(u32, u16)]) -> ClipSource {
+    ClipSource::Automation {
+        target,
+        points: points
+            .iter()
+            .map(|&(tick, value)| nomus_core::AutomationPoint { tick, value })
+            .collect(),
+    }
+}
+
+#[test]
+fn automation_clips_become_lanes_in_plan_ticks() {
+    use nomus_core::{AutomationTarget, TICKS_PER_STEP};
+    use nomus_engine::LaneTarget;
+    let mut p = project();
+    let pat = p.patterns[0].id;
+    let kick = p.channels[0].id;
+    let t = TICKS_PER_STEP;
+    Command::SetClips(vec![
+        clip(0, 0, 16, ClipSource::Pattern(pat)),
+        // Volume ramps 0 -> 1.25 over steps 4..8; a point past the clip end is ignored.
+        clip(
+            1,
+            4,
+            8,
+            automation(
+                AutomationTarget::ChannelVolume(kick),
+                &[(0, 0), (4 * t, 1000), (9 * t, 0)],
+            ),
+        ),
+        clip(
+            2,
+            0,
+            16,
+            automation(AutomationTarget::MixerVolume(0), &[(0, 500)]),
+        ),
+    ])
+    .apply(&mut p)
+    .unwrap();
+    let plan = RenderPlan::compile_song(&p, &|_| None);
+    assert_eq!(plan.automation.len(), 2);
+    let ch = &plan.automation[0];
+    assert_eq!(ch.target, LaneTarget::Channel(0));
+    assert_eq!(ch.volume, vec![(4 * t, 0.0), (8 * t, 1.25)]);
+    assert!(ch.pan.is_empty());
+    // Before the clip the knob value holds; mid-ramp it interpolates; after, it holds.
+    let base = ch.gains(0.0);
+    let (l, _) = ch.gains(f64::from(6 * t));
+    let (l_end, _) = ch.gains(f64::from(12 * t));
+    assert!((base.0 - p.channels[0].volume).abs() < 1e-3, "{base:?}");
+    assert!((l - 0.625).abs() < 1e-3, "{l}");
+    assert!((l_end - 1.25).abs() < 1e-3);
+    assert_eq!(plan.automation[1].target, LaneTarget::Mixer(0));
+
+    // A loop starting mid-ramp starts from the value the song has there.
+    p.playlist.loop_region = Some((6, 10));
+    let plan = RenderPlan::compile_song(&p, &|_| None);
+    let ch = &plan.automation[0];
+    assert_eq!(ch.volume[0].0, 0);
+    assert!((ch.volume[0].1 - 0.625).abs() < 1e-3);
+    assert_eq!(ch.volume[1], (2 * t, 1.25));
+
+    // Stems keep only the lanes of their own channels.
+    assert_eq!(plan.stem(5).automation.len(), 1, "mixer lane only");
+}
+
+#[test]
+fn automated_volume_shapes_the_render() {
+    use nomus_core::{AutomationTarget, TICKS_PER_STEP};
+    let mut p = project();
+    let pat = p.patterns[0].id;
+    let kick = p.channels[0].id;
+    Command::SetClips(vec![
+        clip(0, 0, 8, ClipSource::Pattern(pat)),
+        // Kick silent for the first pass, full for the second.
+        clip(
+            1,
+            0,
+            8,
+            automation(
+                AutomationTarget::ChannelVolume(kick),
+                &[
+                    (0, 0),
+                    (4 * TICKS_PER_STEP - 1, 0),
+                    (4 * TICKS_PER_STEP, 800),
+                ],
+            ),
+        ),
+    ])
+    .apply(&mut p)
+    .unwrap();
+    let plan = RenderPlan::compile_song(&p, &|_| None);
+    // 120 BPM: a step is 6000 frames at 48 kHz.
+    let (l, _) = nomus_engine::render_offline(plan, 48_000.0, 30_000, 128);
+    let peak = |a: usize, b: usize| l[a..b].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    // The snare note starts at tick 36 (frame 9000), so look before it.
+    assert!(peak(0, 8_000) < 1e-4, "muted first kick");
+    assert!(peak(24_000, 30_000) > 0.05, "audible second kick");
+}

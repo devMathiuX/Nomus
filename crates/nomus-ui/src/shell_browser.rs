@@ -111,7 +111,8 @@ impl Shell {
                 .iter()
                 .filter_map(|c| match &c.source {
                     nomus_core::ClipSource::Audio { path } => Some(path.clone()),
-                    nomus_core::ClipSource::Pattern(_) => None,
+                    nomus_core::ClipSource::Pattern(_)
+                    | nomus_core::ClipSource::Automation { .. } => None,
                 }),
         );
         paths.sort_unstable();

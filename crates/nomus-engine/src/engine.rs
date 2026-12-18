@@ -9,7 +9,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
-use crate::plan::{MAX_CHANNELS, MIXER_TRACKS, PlanVoice, RenderPlan};
+use crate::plan::{LaneTarget, MAX_CHANNELS, MIXER_TRACKS, PlanVoice, RenderPlan};
 use crate::plugin::PluginVoice;
 
 /// Messages from the UI thread to the audio thread.
@@ -786,6 +786,27 @@ impl Engine {
         let _ = self.events.push(EngineEvent::TrackMeters(peaks));
     }
 
+    /// Sets automated channel and mixer gains for the current position (once per block).
+    fn apply_automation(&mut self) {
+        let tick = (self.position * f64::from(TICKS_PER_STEP)) % self.length_ticks() as f64;
+        let plan = &mut *self.plan;
+        for lane in &plan.automation {
+            let (l, r) = lane.gains(tick);
+            match lane.target {
+                LaneTarget::Channel(i) => {
+                    if let Some(c) = plan.channels.get_mut(i) {
+                        (c.gain_l, c.gain_r) = (l, r);
+                    }
+                }
+                LaneTarget::Mixer(t) => {
+                    if let Some(m) = plan.mixer.tracks.get_mut(t) {
+                        (m.gain_l, m.gain_r) = (l, r);
+                    }
+                }
+            }
+        }
+    }
+
     /// Advances the transport over `frames` frames, collecting the notes that start in
     /// them: built-in voices get [`Trigger`]s, plugin voices get their events directly.
     fn schedule_block(&mut self, frames: usize, steps_per_sample: f64) {
@@ -824,6 +845,9 @@ impl Engine {
         peaks: &mut [[f32; 2]; MIXER_TRACKS],
     ) {
         let frames = left.len().min(right.len());
+        if self.playing && !self.plan.automation.is_empty() {
+            self.apply_automation();
+        }
         self.schedule_block(frames, steps_per_sample);
         for (_, p) in &mut self.plugins {
             p.render(frames);

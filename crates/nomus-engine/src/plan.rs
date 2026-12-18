@@ -88,6 +88,109 @@ pub fn effect_params(e: &Effect, bpm: f32) -> EffectParams {
     }
 }
 
+/// Compiles the Playlist's automation clips for the plan range `from..to` (song ticks).
+/// Values set before `from` carry into the range.
+fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
+    use nomus_core::{AutomationTarget, ClipSource};
+    /// One parameter's points in song ticks: (target, is pan, (tick, value)).
+    type Curve = (LaneTarget, bool, Vec<(u64, f32)>);
+    let mut curves: Vec<Curve> = Vec::new();
+    for clip in &project.playlist.clips {
+        let ClipSource::Automation { target, points } = &clip.source else {
+            continue;
+        };
+        let start = u64::from(clip.start) * u64::from(TICKS_PER_STEP);
+        if start >= to {
+            continue;
+        }
+        let (lane, is_pan) = match *target {
+            AutomationTarget::ChannelVolume(id) | AutomationTarget::ChannelPan(id) => {
+                let Some(i) = project
+                    .channels
+                    .iter()
+                    .take(MAX_CHANNELS)
+                    .position(|c| c.id == id)
+                else {
+                    continue;
+                };
+                (
+                    LaneTarget::Channel(i),
+                    matches!(target, AutomationTarget::ChannelPan(_)),
+                )
+            }
+            AutomationTarget::MixerVolume(t) if t <= MIXER_INSERTS => {
+                (LaneTarget::Mixer(usize::from(t)), false)
+            }
+            AutomationTarget::MixerVolume(_) => continue,
+        };
+        let len = u64::from(clip.length) * u64::from(TICKS_PER_STEP);
+        let pts = points
+            .iter()
+            .filter(|p| u64::from(p.tick) < len)
+            .map(|p| (start + u64::from(p.tick), target.value(p.normalized())));
+        if let Some(c) = curves.iter_mut().find(|c| c.0 == lane && c.1 == is_pan) {
+            c.2.extend(pts);
+        } else {
+            curves.push((lane, is_pan, pts.collect()));
+        }
+    }
+    let mut lanes: Vec<PlanLane> = Vec::new();
+    for (target, is_pan, mut pts) in curves {
+        pts.sort_by_key(|p| p.0);
+        let mut plan_pts = Vec::new();
+        let before = pts.partition_point(|p| p.0 <= from);
+        if before > 0 {
+            // The value at `from`, as the song would have it there.
+            let (t0, v0) = pts[before - 1];
+            let v = pts.get(before).map_or(v0, |&(t1, v1)| {
+                let f = (from - t0) as f32 / (t1 - t0).max(1) as f32;
+                v0 + (v1 - v0) * f
+            });
+            plan_pts.push((0, v));
+        }
+        plan_pts.extend(
+            pts[before..]
+                .iter()
+                .take_while(|p| p.0 < to)
+                .map(|&(t, v)| ((t - from) as u32, v)),
+        );
+        if plan_pts.is_empty() {
+            continue;
+        }
+        let lane = if let Some(l) = lanes.iter_mut().find(|l| l.target == target) {
+            l
+        } else {
+            let (base_volume, base_pan, audible) = match target {
+                LaneTarget::Channel(i) => {
+                    let ch = &project.channels[i];
+                    (ch.volume, ch.pan, project.is_audible(ch))
+                }
+                LaneTarget::Mixer(t) => {
+                    let t = t as u8;
+                    project.mixer.track(t).map_or((1.0, 0.0, true), |m| {
+                        (m.volume, m.pan, project.mixer.is_audible(t))
+                    })
+                }
+            };
+            lanes.push(PlanLane {
+                target,
+                volume: Vec::new(),
+                pan: Vec::new(),
+                base_volume,
+                base_pan,
+                audible,
+            });
+            lanes.last_mut().expect("just pushed")
+        };
+        if is_pan {
+            lane.pan = plan_pts;
+        } else {
+            lane.volume = plan_pts;
+        }
+    }
+    lanes
+}
+
 fn pan_gains(volume: f32, pan: f32) -> (f32, f32) {
     let angle = (pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
     (
@@ -184,6 +287,65 @@ pub struct RenderPlan {
     pub channels: Vec<PlanChannel>,
     /// Mixer inserts, master and limiter.
     pub mixer: PlanMixer,
+    /// Automated gains (song mode), applied by the engine as the transport moves.
+    pub automation: Vec<PlanLane>,
+}
+
+/// What an automation lane drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneTarget {
+    /// The gains of plan channel `n`.
+    Channel(usize),
+    /// The gains of mixer track `n` (`0` = master).
+    Mixer(usize),
+}
+
+/// Automated volume and/or pan of one channel or mixer track. Points are
+/// `(tick in the plan, parameter value)`, sorted by tick; an empty list leaves that
+/// parameter at its base value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanLane {
+    /// Channel or mixer track.
+    pub target: LaneTarget,
+    /// Volume points (`0.0..=1.25`).
+    pub volume: Vec<(u32, f32)>,
+    /// Pan points (`-1.0..=1.0`).
+    pub pan: Vec<(u32, f32)>,
+    /// Volume when not automated or before the first point.
+    pub base_volume: f32,
+    /// Pan when not automated or before the first point.
+    pub base_pan: f32,
+    /// `false` when muted (or not soloed): the gains stay zero.
+    pub audible: bool,
+}
+
+impl PlanLane {
+    /// Left and right gain at `tick`. Allocation-free.
+    pub fn gains(&self, tick: f64) -> (f32, f32) {
+        if !self.audible {
+            return (0.0, 0.0);
+        }
+        pan_gains(
+            curve_value(&self.volume, tick, self.base_volume),
+            curve_value(&self.pan, tick, self.base_pan),
+        )
+    }
+}
+
+/// Linear interpolation over `points`; `base` before the first point, the last value
+/// after the last one.
+fn curve_value(points: &[(u32, f32)], tick: f64, base: f32) -> f32 {
+    let i = points.partition_point(|p| f64::from(p.0) <= tick);
+    if i == 0 {
+        return base;
+    }
+    let (t0, v0) = points[i - 1];
+    let Some(&(t1, v1)) = points.get(i) else {
+        return v0;
+    };
+    let span = f64::from(t1 - t0).max(1.0);
+    let f = ((tick - f64::from(t0)) / span).clamp(0.0, 1.0) as f32;
+    v0 + (v1 - v0) * f
 }
 
 impl Default for RenderPlan {
@@ -195,6 +357,7 @@ impl Default for RenderPlan {
             beats_per_bar: 4,
             channels: Vec::new(),
             mixer: PlanMixer::default(),
+            automation: Vec::new(),
         }
     }
 }
@@ -256,6 +419,13 @@ impl RenderPlan {
                 ch.gain_r = 0.0;
             }
         }
+        let channels = &plan.channels;
+        plan.automation.retain(|lane| match lane.target {
+            LaneTarget::Channel(i) => channels
+                .get(i)
+                .is_some_and(|c| c.insert.min(MIXER_TRACKS as u8 - 1) == track),
+            LaneTarget::Mixer(_) => true,
+        });
         plan
     }
 }
@@ -328,6 +498,7 @@ impl RenderPlan {
             beats_per_bar: project.time_signature.numerator.max(1),
             channels,
             mixer: plan_mixer(project),
+            automation: Vec::new(),
         }
     }
 }
@@ -439,6 +610,7 @@ impl RenderPlan {
                         }
                     }
                 }
+                nomus_core::ClipSource::Automation { .. } => {}
                 nomus_core::ClipSource::Audio { path } => {
                     if clip.start < from || channels.len() >= MAX_CHANNELS {
                         continue;
@@ -466,6 +638,7 @@ impl RenderPlan {
             beats_per_bar: project.time_signature.numerator.max(1),
             channels,
             mixer: plan_mixer(project),
+            automation: song_automation(project, tick(from), tick(to)),
         }
     }
 }
