@@ -1,0 +1,47 @@
+name: flatpak
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "packaging/flatpak/**"
+      - "packaging/linux/**"
+      - "Cargo.lock"
+      - ".github/workflows/flatpak.yml"
+  pull_request:
+    paths:
+      - "packaging/flatpak/**"
+      - ".github/workflows/flatpak.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate cargo sources
+        run: |
+          python3 -m pip install --break-system-packages aiohttp tomlkit
+          curl -fsSLO https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
+          python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: nomus.flatpak
+          manifest-path: packaging/flatpak/io.github.devmathiux.Nomus.yml
+          cache-key: flatpak-builder-${{ github.sha }}
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cp nomus.flatpak "nomus-$version-x86_64.flatpak"
+          gh release upload "$GITHUB_REF_NAME" "nomus-$version-x86_64.flatpak" --clobber \
+            --repo "$GITHUB_REPOSITORY" || echo "No release yet; bundle kept as artifact"

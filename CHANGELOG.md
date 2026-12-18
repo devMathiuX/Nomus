@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format follows
   main-thread callbacks are serviced only while an editor is open, so idle stays idle).
   Embedded-only editors and effect plugins are still to come.
 
+- Flatpak manifest (`packaging/flatpak`, app id `io.github.devmathiux.Nomus`) with
+  AppStream metadata; a workflow builds a `.flatpak` bundle and attaches it to releases.
+  CLAP plugins are found in `~/.clap` and in LinuxAudio plugin extensions.
+
 ### Changed
 
 - Channel name buttons in the rack have a fixed width; long names end with an ellipsis.
