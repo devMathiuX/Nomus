@@ -1,6 +1,6 @@
 [package]
 name = "nomus-plugins"
-description = "Nomus CLAP plugin hosting (planned for v0.2)"
+description = "Nomus CLAP plugin hosting"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,8 +9,13 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+clack-host = "0.2"
+thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+clack-plugin = "0.2"
+clack-host = { version = "0.2", features = ["clack-plugin"] }
 
 [lints]
 workspace = true

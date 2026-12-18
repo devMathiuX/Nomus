@@ -1,1 +1,180 @@
-//! Placeholder crate for CLAP hosting (v0.2); see `ROADMAP.md` for when this lands.
+//! CLAP plugin hosting for Nomus.
+//!
+//! This first part finds CLAP bundles in the standard locations and lists the plugins
+//! they contain. Loading a bundle runs its code in-process; a crashing plugin can take
+//! the app down, so scanning happens on demand (not at start-up) and results are meant
+//! to be cached by the caller.
+
+use std::ffi::{CStr, CString, OsStr};
+use std::path::{Path, PathBuf};
+
+use clack_host::entry::PluginEntry;
+use thiserror::Error;
+
+/// What a plugin is for, from its CLAP features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginKind {
+    /// Generates audio from notes (`instrument`).
+    Instrument,
+    /// Processes audio (`audio-effect`).
+    Effect,
+    /// Anything else (note effects, analyzers, utilities).
+    Other,
+}
+
+/// One plugin found in a bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    /// Stable CLAP identifier, e.g. `com.example.synth`.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Vendor, possibly empty.
+    pub vendor: String,
+    /// Version string, possibly empty.
+    pub version: String,
+    /// CLAP feature tags.
+    pub features: Vec<String>,
+    /// Instrument, effect or other.
+    pub kind: PluginKind,
+    /// The bundle file (or macOS bundle directory) it came from.
+    pub bundle: PathBuf,
+}
+
+/// Why a bundle could not be scanned.
+#[derive(Debug, Error)]
+pub enum ScanError {
+    /// The bundle failed to load or initialize.
+    #[error("cannot load {path}: {message}")]
+    Load {
+        /// Bundle path.
+        path: PathBuf,
+        /// Underlying error.
+        message: String,
+    },
+}
+
+/// Directories searched for `.clap` bundles, in order: entries of the `CLAP_PATH`
+/// environment variable, then the per-user and system locations of the CLAP standard
+/// for this OS. Directories that do not exist are included; [`find_bundles`] skips them.
+pub fn search_paths() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("CLAP_PATH")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        if let Some(h) = &home {
+            dirs.push(h.join("Library/Audio/Plug-Ins/CLAP"));
+        }
+        dirs.push(PathBuf::from("/Library/Audio/Plug-Ins/CLAP"));
+    } else if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("Common")
+                    .join("CLAP"),
+            );
+        }
+        if let Some(common) = std::env::var_os("COMMONPROGRAMFILES") {
+            dirs.push(PathBuf::from(common).join("CLAP"));
+        }
+    } else {
+        if let Some(h) = &home {
+            dirs.push(h.join(".clap"));
+        }
+        dirs.push(PathBuf::from("/usr/lib/clap"));
+    }
+    dirs
+}
+
+/// Most directory levels [`find_bundles`] descends below each search path.
+const MAX_DEPTH: usize = 8;
+
+/// Finds `.clap` bundles under `dirs`, recursively, sorted and without duplicates. A
+/// directory named `*.clap` (a macOS bundle) is returned as a bundle, not searched.
+pub fn find_bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_clap_bundle(&path) {
+                out.push(path);
+            } else if depth < MAX_DEPTH && path.is_dir() {
+                walk(&path, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        walk(dir, 0, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Loads the bundle at `path` and lists its plugins.
+///
+/// # Safety
+///
+/// This runs the bundle's initialization code in this process. The caller must trust
+/// the file to be a well-behaved CLAP plugin.
+pub unsafe fn scan_bundle(path: &Path) -> Result<Vec<PluginInfo>, ScanError> {
+    // SAFETY: forwarded to the caller.
+    let entry = unsafe { PluginEntry::load(path) }.map_err(|e| ScanError::Load {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    Ok(describe(&entry, path))
+}
+
+/// Lists the plugins a loaded entry exposes.
+pub fn describe(entry: &PluginEntry, bundle: &Path) -> Vec<PluginInfo> {
+    let Some(factory) = entry.get_plugin_factory() else {
+        return Vec::new();
+    };
+    factory
+        .plugin_descriptors()
+        .filter_map(|d| {
+            let id = text(d.id())?;
+            let features: Vec<String> = d
+                .features()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect();
+            let kind = if features.iter().any(|f| f == "instrument") {
+                PluginKind::Instrument
+            } else if features.iter().any(|f| f == "audio-effect") {
+                PluginKind::Effect
+            } else {
+                PluginKind::Other
+            };
+            Some(PluginInfo {
+                name: text(d.name()).unwrap_or_else(|| id.clone()),
+                id,
+                vendor: text(d.vendor()).unwrap_or_default(),
+                version: text(d.version()).unwrap_or_default(),
+                features,
+                kind,
+                bundle: bundle.to_path_buf(),
+            })
+        })
+        .collect()
+}
+
+fn text(s: Option<&CStr>) -> Option<String> {
+    s.map(|s| s.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// A bundle path as the C string CLAP entries expect.
+pub fn bundle_c_path(path: &Path) -> Option<CString> {
+    CString::new(path.as_os_str().as_encoded_bytes()).ok()
+}
+
+/// Whether `path` looks like a CLAP bundle by name.
+pub fn is_clap_bundle(path: &Path) -> bool {
+    path.extension().map(OsStr::to_ascii_lowercase).as_deref() == Some(OsStr::new("clap"))
+}
