@@ -54,6 +54,9 @@ mod plugins;
 #[path = "shell_automation.rs"]
 mod automation;
 
+#[path = "shell_palette.rs"]
+mod command_palette;
+
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
 pub use plugins::{ExportPlugins, ParamListing, PluginBackend, PluginListing};
@@ -272,6 +275,7 @@ pub struct Shell {
     /// The user asked to check for updates (from the About window).
     update_check_requested: bool,
     reduce_motion: bool,
+    palette_state: command_palette::PaletteState,
     metronome: bool,
     /// Transport plays the Playlist (song) instead of the current pattern.
     song_mode: bool,
@@ -330,6 +334,7 @@ impl Shell {
             about_open: false,
             update_check_requested: false,
             reduce_motion: false,
+            palette_state: command_palette::PaletteState::default(),
             metronome: false,
             song_mode: false,
             bpm_drag_start: None,
@@ -523,15 +528,11 @@ impl Shell {
         if play {
             self.toggle_play(now);
         }
-        if redo || undo {
-            self.commit_take();
-        }
         if redo {
-            self.history.redo(&mut self.project);
+            self.redo();
         } else if undo {
-            self.history.undo(&mut self.project);
+            self.undo();
         }
-        self.plan_dirty |= undo || redo;
         if browser {
             self.browser_open = !self.browser_open;
         }
@@ -540,11 +541,31 @@ impl Shell {
         }
     }
 
+    fn undo(&mut self) {
+        self.commit_take();
+        self.history.undo(&mut self.project);
+        self.plan_dirty = true;
+    }
+
+    fn redo(&mut self) {
+        self.commit_take();
+        self.history.redo(&mut self.project);
+        self.plan_dirty = true;
+    }
+
+    fn toggle_metronome(&mut self) {
+        self.metronome = !self.metronome;
+        self.send(EngineCommand::SetMetronome(self.metronome));
+    }
+
     /// Draws one frame. Requests repaints only while something moves.
     pub fn ui(&mut self, ui: &mut Ui) {
         let now = ui.input(|i| i.time);
         self.poll_engine(now);
-        self.handle_shortcuts(ui, now);
+        self.handle_palette_shortcut(ui);
+        if !self.palette_state_open() {
+            self.handle_shortcuts(ui, now);
+        }
         self.handle_file_shortcuts(ui);
         self.update_title(ui);
         let beat = self.beat_position(now);
@@ -603,6 +624,7 @@ impl Shell {
         self.export_window(ui);
         self.effect_window(ui);
         self.automation_window(ui);
+        self.command_palette(ui);
 
         self.sync_engine();
         self.sync_midi_target();
@@ -654,8 +676,7 @@ impl Shell {
         let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
             .on_hover_text("Metronome (M)");
         if metro.clicked() || plain_key(ui, Key::M) {
-            self.metronome = !self.metronome;
-            self.send(EngineCommand::SetMetronome(self.metronome));
+            self.toggle_metronome();
         }
     }
 

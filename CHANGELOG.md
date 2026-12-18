@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Command palette (`Ctrl/Cmd+K`): type part of a command's name (transport, views,
+  file, export, plugins, theme, updates) and press Enter. Shows each command's shortcut.
+
 ## [0.2.0] - 2026-12-18 "Open Door"
 
 ### Added
