@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Installers: a per-user Windows installer (Start menu entry, optional desktop icon,
+  `.nomus` file association, uninstaller, no administrator rights) and a Linux `.deb`.
+  The in-app updater updates `.deb` installs through `pkexec dpkg -i` and leaves Flatpak
+  installs to Flatpak. Opening a `.nomus` file from the system opens it in Nomus.
 - FLAC export (16-bit dithered or 24-bit) from the export dialog, renamed "Export audio".
 - Stem export: one file per mixer track that has channels routed to it, into a chosen
   folder.

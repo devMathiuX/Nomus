@@ -28,7 +28,7 @@
     "f.update.d": "Nomus te avisa cuando sale una versión nueva y la instala por vos.",
     "dl.title": "Descargar",
     "dl.latest": "Última versión:",
-    "dl.win": "Windows 10 o posterior, 64 bits. Descomprimí y ejecutá nomus.exe.",
+    "dl.win": "Windows 10 o posterior, 64 bits. El instalador no pide permisos de administrador; el .zip funciona sin instalar.",
     "dl.mac": "Apple silicon e Intel. Abrí la imagen de disco y arrastrá Nomus a Aplicaciones.",
     "dl.linux": "x86_64. El AppImage funciona en la mayoría de las distribuciones y se actualiza solo.",
     "dl.notes": "Builds sin firmar: en macOS, la primera vez hacé clic derecho en Nomus y elegí Abrir; en Windows, elegí Más información y luego Ejecutar de todas formas.",

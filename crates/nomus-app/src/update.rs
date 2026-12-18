@@ -6,6 +6,9 @@
 //! * Windows (zip): `nomus.exe`, swapped in place while it runs.
 //! * Linux `AppImage`: the `.AppImage` file itself (the `APPIMAGE` variable names it).
 //! * Linux tar.gz: the `nomus` binary, swapped in place while it runs.
+//! * Linux .deb (installed under `/usr`): the package, installed with `pkexec dpkg -i`
+//!   (the system asks for the password).
+//! * Flatpak: not handled here; Flatpak updates it.
 //! * macOS (dmg): the whole `Nomus.app` bundle, copied from the mounted disk image.
 //!
 //! The running copy keeps working until the user restarts.
@@ -104,6 +107,8 @@ pub enum Package {
     AppImage(PathBuf),
     /// Linux tar.gz with the `nomus` binary.
     LinuxTarGz,
+    /// Linux .deb, installed system-wide.
+    Deb,
     /// macOS disk image with `Nomus.app`.
     MacDmg,
 }
@@ -117,8 +122,13 @@ impl Package {
         } else if cfg!(target_os = "macos") {
             Some(Self::MacDmg)
         } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
+            if std::env::var_os("FLATPAK_ID").is_some() {
+                return None; // Flatpak updates the app itself.
+            }
+            let system = std::env::current_exe().is_ok_and(|e| e.starts_with("/usr"));
             Some(match std::env::var_os("APPIMAGE") {
                 Some(p) if !p.is_empty() => Self::AppImage(PathBuf::from(p)),
+                _ if system => Self::Deb,
                 _ => Self::LinuxTarGz,
             })
         } else {
@@ -132,6 +142,7 @@ impl Package {
             Self::WindowsZip => "-windows-x86_64.zip",
             Self::AppImage(_) => "-x86_64.AppImage",
             Self::LinuxTarGz => "-linux-x86_64.tar.gz",
+            Self::Deb => "-linux-amd64.deb",
             Self::MacDmg => "-macos-universal.dmg",
         }
     }
@@ -140,7 +151,7 @@ impl Package {
     pub fn checksums_name(&self) -> &'static str {
         match self {
             Self::WindowsZip => "SHA256SUMS-Windows.txt",
-            Self::AppImage(_) | Self::LinuxTarGz => "SHA256SUMS-Linux.txt",
+            Self::AppImage(_) | Self::LinuxTarGz | Self::Deb => "SHA256SUMS-Linux.txt",
             Self::MacDmg => "SHA256SUMS-macOS.txt",
         }
     }
@@ -299,11 +310,35 @@ fn apply(_package: &Package, pkg: &Path, scratch: &Path, _exe: &Path) -> Result<
 
 #[cfg(target_os = "linux")]
 fn apply(package: &Package, pkg: &Path, scratch: &Path, _exe: &Path) -> Result<()> {
-    if let Package::AppImage(target) = package {
-        replace_appimage(pkg, target)
-    } else {
-        replace_from_tarball(pkg, scratch)
+    match package {
+        Package::AppImage(target) => replace_appimage(pkg, target),
+        Package::Deb => install_deb(pkg),
+        _ => replace_from_tarball(pkg, scratch),
     }
+}
+
+/// Installs a downloaded .deb system-wide through polkit. If that is not possible the
+/// package is saved to the Downloads folder for the user to open.
+#[cfg(target_os = "linux")]
+fn install_deb(pkg: &Path) -> Result<()> {
+    let status = std::process::Command::new("pkexec")
+        .arg("dpkg")
+        .arg("-i")
+        .arg(pkg)
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        return Ok(());
+    }
+    let downloads = directories::UserDirs::new()
+        .and_then(|d| d.download_dir().map(Path::to_path_buf))
+        .unwrap_or_else(std::env::temp_dir);
+    let name = pkg.file_name().unwrap_or_default();
+    let saved = downloads.join(name);
+    fs::copy(pkg, &saved).context("could not save the package")?;
+    bail!(
+        "could not install automatically; open {} to install it",
+        saved.display()
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -424,7 +459,7 @@ pub fn relaunch(package: &Package, exe: &Path) -> Result<()> {
             Some(bundle) => Command::new("open").arg("-n").arg(bundle).spawn()?,
             None => Command::new(exe).spawn()?,
         },
-        Package::WindowsZip | Package::LinuxTarGz => Command::new(exe).spawn()?,
+        Package::WindowsZip | Package::LinuxTarGz | Package::Deb => Command::new(exe).spawn()?,
     };
     Ok(())
 }
@@ -444,6 +479,8 @@ mod tests {
             {"name": "nomus-0.2.0-macos-universal.dmg", "browser_download_url": "https://x/m.dmg", "size": 20},
             {"name": "nomus-0.2.0-x86_64.AppImage", "browser_download_url": "https://x/a", "size": 30},
             {"name": "nomus-0.2.0-linux-x86_64.tar.gz", "browser_download_url": "https://x/l.tgz", "size": 40},
+            {"name": "nomus-0.2.0-linux-amd64.deb", "browser_download_url": "https://x/d.deb", "size": 45},
+            {"name": "nomus-0.2.0-windows-x86_64-setup.exe", "browser_download_url": "https://x/s.exe", "size": 50},
             {"name": "SHA256SUMS-Linux.txt", "browser_download_url": "https://x/s", "size": 1}
         ]
     }"####;
@@ -477,6 +514,10 @@ mod tests {
         assert_eq!(
             name(Package::LinuxTarGz).as_deref(),
             Some("nomus-0.2.0-linux-x86_64.tar.gz")
+        );
+        assert_eq!(
+            name(Package::Deb).as_deref(),
+            Some("nomus-0.2.0-linux-amd64.deb")
         );
     }
 

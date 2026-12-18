@@ -418,7 +418,18 @@ fn main() -> Result<()> {
             shell.set_input_device(session.input_device());
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
             shell.set_plugin_backend(Box::new(plugins::ClapBackend::default()));
-            if let Some(project) = recovered {
+            // A project given on the command line (double-click on a .nomus file) wins
+            // over crash recovery.
+            let opened = std::env::args_os()
+                .nth(1)
+                .map(PathBuf::from)
+                .filter(|p| p.extension().is_some_and(|e| e == nomus_project::EXTENSION));
+            if let Some(path) = opened {
+                match nomus_project::load(&path) {
+                    Ok(project) => shell.replace_project(project, Some(path)),
+                    Err(e) => shell.notify(format!("Could not open: {e}"), true),
+                }
+            } else if let Some(project) = recovered {
                 shell.offer_recovery(project);
             } else if let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty()) {
                 shell.notify(format!("MIDI input: {}", m.port_names().join(", ")), false);

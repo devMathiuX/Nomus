@@ -32,7 +32,7 @@ The name comes from Greek *nómos*: "law, order", and also "melody, musical mode
 
 Download the latest version for your system from
 **[devmathiux.github.io/Nomus](https://devmathiux.github.io/Nomus/)**, or pick a package
-(`.zip`, `.dmg`, `.AppImage`/`.tar.gz`) from
+(Windows installer or `.zip`, macOS `.dmg`, Linux `.AppImage`, `.deb` or `.tar.gz`) from
 [GitHub releases](https://github.com/devMathiuX/Nomus/releases). Nomus checks for new
 versions once a day and can install them itself (About > Check for updates).
 
