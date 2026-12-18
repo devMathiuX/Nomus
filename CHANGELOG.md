@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Stopping playback (Space) silences audio clips and the browser preview instead of
+  letting a song play to its end.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added
