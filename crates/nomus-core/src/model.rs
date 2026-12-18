@@ -177,6 +177,13 @@ pub enum Instrument {
         /// Path of the sample file.
         path: String,
     },
+    /// An external CLAP plugin instrument.
+    Plugin {
+        /// CLAP plugin id (e.g. `org.example.synth`).
+        id: String,
+        /// Display name, kept so the project reads well when the plugin is missing.
+        name: String,
+    },
 }
 
 /// A row in the Channel Rack: one instrument with its own volume and pan.

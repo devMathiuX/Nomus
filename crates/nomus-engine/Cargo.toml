@@ -11,11 +11,14 @@ authors.workspace = true
 [dependencies]
 nomus-core.workspace = true
 nomus-dsp.workspace = true
+nomus-plugins.workspace = true
 rtrb.workspace = true
 
 [dev-dependencies]
 assert_no_alloc.workspace = true
 criterion.workspace = true
+clack-host = { version = "0.2", features = ["clack-plugin"] }
+clack-plugin = "0.2"
 
 [lints]
 workspace = true
