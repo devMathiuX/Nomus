@@ -30,6 +30,9 @@ mod piano_roll;
 #[path = "shell_playlist.rs"]
 mod playlist;
 
+#[path = "shell_view.rs"]
+mod view;
+
 #[path = "shell_mixer.rs"]
 mod mixer;
 

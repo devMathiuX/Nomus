@@ -30,6 +30,11 @@ All notable changes to this project are documented here. The format follows
   both can be used at once (resizable; toggle next to the view tabs).
 - Icons instead of text buttons for record, stop, count-in, metronome, settings and
   browser folders.
+- FL Studio mouse controls in the Playlist and Piano Roll: Ctrl + mouse wheel zooms at
+  the cursor, Page Up / Page Down zoom, the middle button drags the view, right-drag
+  deletes every clip or note it passes over (one undo step), and Alt ignores the snap.
+  Playlist keys: Home (back to the start), Shift+0 (centre on the song position),
+  Shift+4 (show the whole song). Hover the hint next to the zoom for the full list.
 
 ### Fixed
 
