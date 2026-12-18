@@ -1,0 +1,68 @@
+# Flatpak manifest for Nomus.
+#
+# Build (from the repository root):
+#   python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+#   flatpak-builder --user --install --force-clean build-flatpak \
+#     packaging/flatpak/io.github.devmathiux.Nomus.yml
+# See packaging/flatpak/README.md.
+id: io.github.devmathiux.Nomus
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: nomus
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Audio output and input go through ALSA's PulseAudio/PipeWire plugin.
+  - --socket=pulseaudio
+  # ALSA sequencer (/dev/snd/seq) for MIDI keyboards.
+  - --device=all
+  # Default places for projects, samples and exports; other folders through portals.
+  - --filesystem=xdg-music
+  - --filesystem=xdg-documents
+  # User-installed CLAP plugins.
+  - --filesystem=~/.clap:ro
+  # Plugins packaged as Flatpak extensions (org.freedesktop.LinuxAudio.Plugins.*).
+  - --env=CLAP_PATH=/app/extensions/Plugins/clap
+add-extensions:
+  org.freedesktop.LinuxAudio.Plugins:
+    directory: extensions/Plugins
+    version: '26.08'
+    add-ld-path: lib
+    merge-dirs: clap
+    subdirectories: true
+    no-autodownload: true
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/nomus/cargo
+modules:
+  - name: nomus
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --locked
+      - cargo --offline build --release --locked -p nomus-app
+      - install -Dm755 target/release/nomus /app/bin/nomus
+      - install -d /app/extensions/Plugins
+      - >-
+        install -Dm644 packaging/linux/nomus.desktop
+        /app/share/applications/io.github.devmathiux.Nomus.desktop
+      - >-
+        desktop-file-edit --set-icon=io.github.devmathiux.Nomus
+        /app/share/applications/io.github.devmathiux.Nomus.desktop
+      - >-
+        install -Dm644 packaging/flatpak/io.github.devmathiux.Nomus.metainfo.xml
+        /app/share/metainfo/io.github.devmathiux.Nomus.metainfo.xml
+      - |
+        for size in 16 24 32 48 64 128 256 512; do
+          install -Dm644 assets/brand/icons/hicolor/${size}x${size}/apps/nomus.png \
+            /app/share/icons/hicolor/${size}x${size}/apps/io.github.devmathiux.Nomus.png
+        done
+    sources:
+      - type: dir
+        path: ../..
+      - cargo-sources.json

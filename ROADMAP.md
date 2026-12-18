@@ -36,7 +36,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [ ] Automation clips
 - [x] Audio recording (default input; input selection and latency compensation later)
 - [x] FLAC export, stem export
-- [ ] Flatpak manifest
+- [x] Flatpak manifest
 
 ## v0.3 "Flow"
 

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.devmathiux.Nomus</id>
+  <name>Nomus</name>
+  <summary>Fast, lightweight pattern-based music production</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.devmathiux">
+    <name>Nomus contributors</name>
+  </developer>
+  <description>
+    <p>
+      Nomus is a pattern-based digital audio workstation: build beats in the Channel
+      Rack, write melodies in the Piano Roll, arrange patterns and audio in the
+      Playlist and mix with built-in effects.
+    </p>
+    <ul>
+      <li>Step sequencer, piano roll, playlist and a 16-insert mixer</li>
+      <li>Built-in drum synth, subtractive synth and sampler</li>
+      <li>CLAP instrument plugins with saved state and editor windows</li>
+      <li>MIDI keyboard input and recording, audio recording</li>
+      <li>WAV and FLAC export, including stems</li>
+    </ul>
+    <p>
+      Nomus starts in under a second, stays idle when nothing changes and keeps the
+      audio thread free of allocations and locks.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.devmathiux.Nomus.desktop</launchable>
+  <url type="homepage">https://github.com/devMathiuX/Nomus</url>
+  <url type="bugtracker">https://github.com/devMathiuX/Nomus/issues</url>
+  <url type="vcs-browser">https://github.com/devMathiuX/Nomus</url>
+  <content_rating type="oars-1.1"/>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <keywords>
+    <keyword>daw</keyword>
+    <keyword>music</keyword>
+    <keyword>sequencer</keyword>
+    <keyword>beat</keyword>
+  </keywords>
+  <releases>
+    <release version="0.1.0" date="2026-12-17">
+      <description>
+        <p>First Beat: step sequencer, piano roll, playlist, mixer, MIDI input and WAV export.</p>
+      </description>
+    </release>
+  </releases>
+</component>
