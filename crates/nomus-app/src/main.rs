@@ -182,18 +182,28 @@ impl NomusApp {
                     self.shell.notify("No folder for recordings", true);
                     return;
                 };
-                let stamp = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                let path = dir.join(format!("take-{stamp}.wav"));
+                // "Take 1.wav", "Take 2.wav", …: short names that read well on clips.
+                let path = (1..100_000)
+                    .map(|n| dir.join(format!("Take {n}.wav")))
+                    .find(|p| !p.exists())
+                    .unwrap_or_else(|| dir.join("Take.wav"));
                 let started = std::fs::create_dir_all(&dir)
                     .map_err(|e| e.to_string())
                     .and_then(|()| {
-                        Recording::start_on(&path, self.shell.input_device())
-                            .map_err(|e| e.to_string())
+                        Recording::start_skipping(
+                            &path,
+                            self.shell.input_device(),
+                            self.shell.record_skip_seconds(),
+                        )
+                        .map_err(|e| e.to_string())
                     });
                 match started {
-                    Ok(rec) => self.recording = Some(rec),
+                    Ok(rec) => {
+                        self.recording = Some(rec);
+                        // Start the transport now that the input is open, so the take
+                        // lines up with the song.
+                        self.shell.audio_take_started();
+                    }
                     Err(e) => {
                         self.shell.cancel_audio_take();
                         self.shell.notify(format!("Recording failed: {e}"), true);
@@ -341,6 +351,9 @@ impl eframe::App for NomusApp {
         }
         if let Some(req) = self.shell.take_record_request() {
             self.handle_record_request(req);
+        }
+        if let Some(rec) = &self.recording {
+            self.shell.set_input_level(rec.take_peak());
         }
         if self.shell.take_update_check_request() {
             self.updater.check(ui.ctx(), true);

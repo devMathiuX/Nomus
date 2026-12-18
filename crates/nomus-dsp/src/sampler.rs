@@ -54,6 +54,8 @@ pub struct SamplerVoice {
     tail_pos: usize,
     tail_gain: f32,
     tail_left: u32,
+    /// Frames left before a gated hit stops (`None` = play to the end).
+    limit: Option<u32>,
 }
 
 impl SamplerVoice {
@@ -94,6 +96,16 @@ impl SamplerVoice {
         self.pos = 0;
         self.gain = velocity.clamp(0.0, 1.0);
         self.playing = true;
+        self.limit = None;
+    }
+
+    /// Starts the sample `offset` frames in and stops it (with the declick fade) after
+    /// `frames` frames. Used for audio clips, which start where the transport is and end
+    /// at the clip's right edge.
+    pub fn trigger_clip(&mut self, velocity: f32, offset: usize, frames: u32) {
+        self.trigger(velocity);
+        self.pos = offset;
+        self.limit = Some(frames);
     }
 
     /// Stops immediately (with the declick fade).
@@ -114,12 +126,18 @@ impl SamplerVoice {
     /// Next stereo frame.
     #[inline]
     pub fn next_frame(&mut self) -> (f32, f32) {
+        if self.playing && self.limit == Some(0) {
+            self.stop();
+        }
         let Some(s) = self.sample.as_deref() else {
             return (0.0, 0.0);
         };
         let len = s.len();
         let (mut l, mut r) = (0.0, 0.0);
         if self.playing {
+            if let Some(left) = &mut self.limit {
+                *left -= 1;
+            }
             if self.pos < len {
                 l = s.left[self.pos] * self.gain;
                 r = s.right[self.pos] * self.gain;
@@ -163,6 +181,22 @@ mod tests {
         v.trigger(1.0);
         let out: Vec<f32> = (0..6).map(|_| v.next_frame().0).collect();
         assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+        assert!(!v.is_active());
+    }
+
+    #[test]
+    fn clips_start_at_an_offset_and_stop_at_their_end() {
+        let mut v = SamplerVoice::new(Some(ramp(1000)));
+        v.trigger_clip(1.0, 100, 10);
+        let first = v.next_frame().0;
+        assert!((first - ramp(1000).left[100]).abs() < 1e-6);
+        for _ in 0..9 {
+            v.next_frame();
+        }
+        // The gate is over: only the declick tail remains, then silence.
+        for _ in 0..DECLICK {
+            v.next_frame();
+        }
         assert!(!v.is_active());
     }
 

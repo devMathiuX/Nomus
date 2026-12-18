@@ -184,6 +184,38 @@ fn metronome_clicks_on_beats_with_bar_accent() {
 }
 
 #[test]
+fn count_in_clicks_a_bar_before_the_plan_starts() {
+    // Kick on step 0; a one-bar (16-step) count-in with the metronome off.
+    let (_, plan) = kit_with(&[(0, 0)]);
+    let (mut engine, mut handle) = Engine::new(SR);
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::CountIn(16)).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    // 120 BPM: one beat = 24 000 frames, the bar = 96 000.
+    let frames = 24_000 * 5;
+    let mut l = vec![0.0f32; frames];
+    let mut r = vec![0.0f32; frames];
+    for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        assert_no_alloc(|| engine.process(a, b));
+    }
+    let peak = |from: usize, to: usize| l[from..to].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    for beat in 0..4 {
+        assert!(
+            peak(beat * 24_000, beat * 24_000 + 2_000) > 0.05,
+            "click {beat}"
+        );
+        assert!(
+            peak(beat * 24_000 + 12_000, beat * 24_000 + 14_000) < 1e-3,
+            "only clicks during the count-in"
+        );
+    }
+    assert!(
+        peak(96_000, 98_000) > 0.05,
+        "the kick plays after the count-in"
+    );
+}
+
+#[test]
 fn synth_steps_sound_and_release_within_the_step() {
     let mut p = Project::new();
     let ch = nomus_core::Channel::new(

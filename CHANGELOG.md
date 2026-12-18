@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Recording bar in the Playlist: one Record button records the microphone from the
+  start marker onto the chosen track, with a one-bar count-in, metronome and input
+  choices. The take is drawn live (red, with its level) and becomes an audio clip.
+- Song position marker: click the Playlist ruler to choose where playback and recording
+  start. Audio clips that begin earlier play from the matching point.
+- Drag files from the browser onto a Playlist track (a ghost shows the real length) or
+  onto the Channel Rack.
+- Audio clips show their waveform, so a clip's length matches its sound.
+- Settings window (top right): theme, reduce motion, keyboard shortcuts.
+
+### Fixed
+
+- The browser preview can be stopped: click the file again, the Stop button, or Esc.
+  It also stops when playback starts or the folder changes.
+- Audio clips stop at their right edge; clip names stay inside their clip.
+- The transport starts once the input is open, so recorded takes line up with the song.
+
 ## [0.3.0] - 2026-12-18 "Flow"
 
 ### Added
