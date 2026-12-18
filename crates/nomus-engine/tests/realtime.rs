@@ -654,3 +654,147 @@ fn live_midi_notes_are_reported_with_the_transport_position() {
     assert_eq!((key, velocity), (62, 0));
     assert!(on > 0.0 && off > on, "positions advance: {on} {off}");
 }
+
+fn set_track(p: &mut Project, index: u8, f: impl FnOnce(&mut nomus_core::MixerTrack)) {
+    let mut t = p.mixer.track(index).unwrap().clone();
+    f(&mut t);
+    Command::SetMixerTrack { index, track: t }.apply(p).unwrap();
+}
+
+/// The routed kick at a low channel volume, so sums stay under the limiter.
+fn quiet_kick() -> Project {
+    let mut p = routed_kick();
+    Command::SetChannelVolume {
+        channel: p.channels[0].id,
+        volume: 0.2,
+    }
+    .apply(&mut p)
+    .unwrap();
+    p
+}
+
+#[test]
+fn sends_feed_buses_post_fader_and_follow_solo() {
+    let mut p = quiet_kick();
+    let pat = p.patterns[0].id;
+    let render =
+        |p: &Project| peak(&render_offline(RenderPlan::compile(p, pat), SR, 48_000, 128).0);
+    let dry = render(&p);
+    set_track(&mut p, 1, |t| {
+        t.sends = vec![nomus_core::TrackSend { to: 2, level: 1.0 }];
+    });
+    let sent = render(&p);
+    assert!(
+        (sent / dry - 2.0).abs() < 0.05,
+        "send doubles: {sent} vs {dry}"
+    );
+
+    // Soloing the source keeps the bus it feeds.
+    set_track(&mut p, 1, |t| t.solo = true);
+    assert!((render(&p) - sent).abs() < 1e-4, "bus stays audible");
+
+    // Muting the bus drops only the send.
+    set_track(&mut p, 2, |t| t.mute = true);
+    assert!((render(&p) - dry).abs() < 1e-4);
+
+    // Post-fader: a silent source fader silences its send too.
+    set_track(&mut p, 2, |t| t.mute = false);
+    set_track(&mut p, 1, |t| t.volume = 0.0);
+    assert_eq!(render(&p), 0.0);
+
+    // Sends never go back up the mixer.
+    let mut back = quiet_kick();
+    Command::SetChannelInsert {
+        channel: back.channels[0].id,
+        insert: 2,
+    }
+    .apply(&mut back)
+    .unwrap();
+    let alone = render(&back);
+    set_track(&mut back, 2, |t| {
+        t.sends = vec![nomus_core::TrackSend { to: 1, level: 1.0 }];
+    });
+    assert!(
+        (render(&back) - alone).abs() < 1e-6,
+        "backward send ignored"
+    );
+}
+
+/// Hats on every step through insert 2, with a compressor keyed by insert 1 (the kick,
+/// muted so only the key hears it).
+fn ducked_hats(kick_on: bool) -> (Project, RenderPlan) {
+    let kick: &[(usize, u16)] = if kick_on {
+        &[(0, 0), (0, 4), (0, 8), (0, 12)]
+    } else {
+        &[]
+    };
+    let hats: Vec<(usize, u16)> = (0..16).map(|i| (2, i)).collect();
+    let (mut p, _) = kit_with(&[kick, &hats].concat());
+    for (ch, insert) in [(0, 1), (2, 2)] {
+        Command::SetChannelInsert {
+            channel: p.channels[ch].id,
+            insert,
+        }
+        .apply(&mut p)
+        .unwrap();
+    }
+    set_track(&mut p, 1, |t| t.mute = true);
+    set_track(&mut p, 2, |t| {
+        t.effects[0] = Some(nomus_core::Effect::Compressor {
+            threshold_db: -40.0,
+            ratio: 20.0,
+            attack: 0.001,
+            release: 0.2,
+            makeup_db: 0.0,
+            sidechain: Some(1),
+        });
+    });
+    let plan = RenderPlan::compile(&p, p.patterns[0].id);
+    (p, plan)
+}
+
+#[test]
+fn sidechain_keys_duck_another_insert() {
+    let energy = |plan| {
+        let (l, _) = render_offline(plan, SR, 48_000, 128);
+        l.iter().map(|v| v * v).sum::<f32>()
+    };
+    let ducked = energy(ducked_hats(true).1);
+    let open = energy(ducked_hats(false).1);
+    assert!(open > 0.0);
+    assert!(ducked < open * 0.5, "{ducked} vs {open}");
+}
+
+#[test]
+fn sends_and_sidechains_never_allocate() {
+    let (mut p, _) = ducked_hats(true);
+    set_track(&mut p, 1, |t| {
+        t.mute = false;
+        t.sends = vec![nomus_core::TrackSend { to: 3, level: 0.5 }];
+    });
+    set_track(&mut p, 3, |t| {
+        t.effects[0] = Some(nomus_core::Effect::DEFAULTS[3].clone());
+    });
+    let plan = RenderPlan::compile(&p, p.patterns[0].id);
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut sync = nomus_engine::FxSync::default();
+    for c in sync.commands(&plan, SR) {
+        handle.send(c).unwrap();
+    }
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    let mut l = vec![0.0f32; 128];
+    let mut r = vec![0.0f32; 128];
+    let mut bus = 0;
+    for _ in 0..1_000 {
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+        handle.drain_events(|e| {
+            if let nomus_engine::EngineEvent::TrackMeters(m) = e
+                && m[3][0] > 0.0
+            {
+                bus += 1;
+            }
+        });
+    }
+    assert!(bus > 0, "the send reached insert 3");
+}

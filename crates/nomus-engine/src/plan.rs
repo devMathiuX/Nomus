@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use nomus_core::{
-    ChannelId, Effect, FX_SLOTS, Instrument, MIXER_INSERTS, PatternId, Project, SynthParams,
-    TICKS_PER_STEP, Waveform,
+    ChannelId, Effect, FX_SLOTS, Instrument, MAX_SENDS, MIXER_INSERTS, PatternId, Project,
+    SynthParams, TICKS_PER_STEP, Waveform,
 };
 use nomus_dsp::{DrumKind, EffectParams, OscSettings, SampleData, SynthSettings, Wave};
 
@@ -23,6 +23,12 @@ pub struct PlanTrack {
     /// Slots holding a CLAP effect plugin (their `effects` entry is `None`). The engine
     /// runs the plugin installed with [`crate::EngineCommand::SetFxPlugin`].
     pub plugins: [bool; FX_SLOTS],
+    /// Sidechain key of each slot: a lower-numbered insert whose signal (after its
+    /// effects, before its fader) drives that slot's compressor.
+    pub keys: [Option<u8>; FX_SLOTS],
+    /// Post-fader sends: (destination insert, level). Destinations are always higher
+    /// than this track, so the engine can mix inserts in order.
+    pub sends: [Option<(u8, f32)>; MAX_SENDS],
 }
 
 impl Default for PlanTrack {
@@ -32,6 +38,8 @@ impl Default for PlanTrack {
             gain_r: 1.0,
             effects: [None; FX_SLOTS],
             plugins: [false; FX_SLOTS],
+            keys: [None; FX_SLOTS],
+            sends: [None; MAX_SENDS],
         }
     }
 }
@@ -73,6 +81,7 @@ pub fn effect_params(e: &Effect, bpm: f32) -> Option<EffectParams> {
             attack,
             release,
             makeup_db,
+            ..
         } => EffectParams::Compressor {
             threshold_db,
             ratio,
@@ -268,12 +277,13 @@ fn plan_mixer(project: &Project) -> PlanMixer {
         limiter_ceiling_db: project.mixer.limiter_ceiling_db,
         ..PlanMixer::default()
     };
+    let audible = project.mixer.audibility();
     for (i, out) in m.tracks.iter_mut().enumerate() {
         let index = i as u8;
         let Some(t) = project.mixer.track(index) else {
             continue;
         };
-        let volume = if project.mixer.is_audible(index) {
+        let volume = if audible.get(i).copied().unwrap_or(false) {
             t.volume
         } else {
             0.0
@@ -282,6 +292,22 @@ fn plan_mixer(project: &Project) -> PlanMixer {
         for (slot, e) in t.effects.iter().enumerate() {
             out.effects[slot] = e.as_ref().and_then(|e| effect_params(e, project.bpm));
             out.plugins[slot] = e.as_ref().is_some_and(Effect::is_plugin);
+            // Keys must already be mixed when this track runs: lower inserts only.
+            out.keys[slot] = match e {
+                Some(Effect::Compressor {
+                    sidechain: Some(k), ..
+                }) if index > 0 && (1..index).contains(k) => Some(*k),
+                _ => None,
+            };
+        }
+        if index > 0 {
+            let valid = t
+                .sends
+                .iter()
+                .filter(|s| s.to > index && s.to <= MIXER_INSERTS && s.level > 0.0);
+            for (slot, s) in out.sends.iter_mut().zip(valid) {
+                *slot = Some((s.to, s.level));
+            }
         }
     }
     m
