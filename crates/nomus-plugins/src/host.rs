@@ -1,0 +1,264 @@
+//! Instantiating CLAP plugins and running them on the audio thread.
+//!
+//! [`HostedPlugin`] lives on the main (UI) thread and owns the plugin instance.
+//! [`ClapProcessor`] is created from it, moves to the audio thread, and processes stereo
+//! blocks with note events. All buffers are preallocated when the plugin is activated,
+//! so [`ClapProcessor::process`] does not allocate. When the processor is no longer
+//! needed it goes back to the main thread and is handed to [`HostedPlugin::deactivate`].
+
+use std::ffi::CString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use clack_host::events::Match;
+use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent};
+use clack_host::prelude::*;
+
+use crate::ScanError;
+
+/// Largest block the processor accepts; longer blocks are split.
+pub const MAX_BLOCK: usize = 1024;
+/// Note events buffered per block.
+const MAX_EVENTS: usize = 256;
+
+/// Flags a plugin raises from any thread (restart, process, main-thread callback).
+#[derive(Debug, Default)]
+pub struct HostRequests {
+    /// The plugin asked to be deactivated and reactivated.
+    pub restart: AtomicBool,
+    /// The plugin asked to be woken up for processing.
+    pub process: AtomicBool,
+    /// The plugin asked for `on_main_thread` to be called.
+    pub callback: AtomicBool,
+}
+
+/// Host side shared between threads.
+pub struct Shared {
+    requests: Arc<HostRequests>,
+}
+
+impl SharedHandler<'_> for Shared {
+    fn request_restart(&self) {
+        self.requests.restart.store(true, Ordering::Release);
+    }
+
+    fn request_process(&self) {
+        self.requests.process.store(true, Ordering::Release);
+    }
+
+    fn request_callback(&self) {
+        self.requests.callback.store(true, Ordering::Release);
+    }
+}
+
+/// Nomus' host type for clack.
+pub struct NomusHost;
+
+impl HostHandlers for NomusHost {
+    type Shared<'a> = Shared;
+    type MainThread<'a> = ();
+    type AudioProcessor<'a> = ();
+}
+
+/// A note event for [`ClapProcessor::process`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoteEvent {
+    /// Frame offset inside the block.
+    pub frame: u32,
+    /// MIDI key.
+    pub key: u8,
+    /// Velocity `0.0..=1.0`; `0.0` is a note-off.
+    pub velocity: f32,
+}
+
+/// A plugin instance, owned by the main thread.
+pub struct HostedPlugin {
+    instance: PluginInstance<NomusHost>,
+    requests: Arc<HostRequests>,
+    // Keeps the bundle loaded for as long as the instance exists.
+    _entry: PluginEntry,
+}
+
+impl std::fmt::Debug for HostedPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostedPlugin").finish_non_exhaustive()
+    }
+}
+
+impl HostedPlugin {
+    /// Creates the plugin `id` from a loaded `entry`.
+    pub fn new(entry: PluginEntry, id: &str) -> Result<Self, ScanError> {
+        let err = |message: String| ScanError::Instantiate {
+            id: id.to_owned(),
+            message,
+        };
+        let c_id = CString::new(id).map_err(|e| err(e.to_string()))?;
+        let info = HostInfo::new(
+            "Nomus",
+            "Nomus contributors",
+            "https://github.com/devMathiuX/Nomus",
+            env!("CARGO_PKG_VERSION"),
+        )
+        .map_err(|e| err(e.to_string()))?;
+        let requests = Arc::new(HostRequests::default());
+        let shared_requests = Arc::clone(&requests);
+        let instance = PluginInstance::<NomusHost>::new(
+            move |()| Shared {
+                requests: shared_requests,
+            },
+            |_| (),
+            &entry,
+            &c_id,
+            &info,
+        )
+        .map_err(|e| err(e.to_string()))?;
+        Ok(Self {
+            instance,
+            requests,
+            _entry: entry,
+        })
+    }
+
+    /// Requests the plugin has raised.
+    pub fn requests(&self) -> &HostRequests {
+        &self.requests
+    }
+
+    /// Activates the plugin at `sample_rate` and returns its audio-thread half.
+    pub fn activate(&mut self, sample_rate: f64) -> Result<ClapProcessor, ScanError> {
+        let config = PluginAudioConfiguration {
+            sample_rate,
+            min_frames_count: 1,
+            max_frames_count: MAX_BLOCK as u32,
+        };
+        let stopped =
+            self.instance
+                .activate(|_, &()| (), config)
+                .map_err(|e| ScanError::Instantiate {
+                    id: String::new(),
+                    message: e.to_string(),
+                })?;
+        Ok(ClapProcessor {
+            processor: Some(stopped.into()),
+            input: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+            output: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+            in_ports: AudioPorts::with_capacity(2, 1),
+            out_ports: AudioPorts::with_capacity(2, 1),
+            events: EventBuffer::with_capacity(MAX_EVENTS),
+            out_events: EventBuffer::with_capacity(MAX_EVENTS),
+            steady_time: 0,
+        })
+    }
+
+    /// Deactivates the plugin, taking back its processor (call on the main thread).
+    pub fn deactivate(&mut self, mut processor: ClapProcessor) {
+        if let Some(p) = processor.processor.take() {
+            self.instance.deactivate(p.into_stopped());
+        }
+    }
+}
+
+/// The audio-thread half of a [`HostedPlugin`].
+pub struct ClapProcessor {
+    processor: Option<PluginAudioProcessor<NomusHost>>,
+    input: [Vec<f32>; 2],
+    output: [Vec<f32>; 2],
+    in_ports: AudioPorts,
+    out_ports: AudioPorts,
+    events: EventBuffer,
+    out_events: EventBuffer,
+    steady_time: u64,
+}
+
+impl std::fmt::Debug for ClapProcessor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClapProcessor").finish_non_exhaustive()
+    }
+}
+
+impl ClapProcessor {
+    /// Processes one stereo block in place: `left`/`right` hold the input and receive
+    /// the output. `notes` must be sorted by frame. Blocks longer than [`MAX_BLOCK`]
+    /// are split. Real-time safe (no allocation) as long as at most 256 notes arrive per
+    /// [`MAX_BLOCK`] frames. A plugin that fails leaves the block silent.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32], notes: &[NoteEvent]) {
+        let frames = left.len().min(right.len());
+        let mut start = 0;
+        let mut next_note = 0;
+        while start < frames {
+            let n = (frames - start).min(MAX_BLOCK);
+            let end = start + n;
+            self.events.clear();
+            while let Some(e) = notes.get(next_note) {
+                let at = e.frame as usize;
+                if at >= end {
+                    break;
+                }
+                let offset = at.saturating_sub(start) as u32;
+                let pckn = Pckn::new(0u16, 0u16, u16::from(e.key.min(127)), Match::All);
+                if e.velocity > 0.0 {
+                    self.events
+                        .push(&NoteOnEvent::new(offset, pckn, f64::from(e.velocity)));
+                } else {
+                    self.events.push(&NoteOffEvent::new(offset, pckn, 0.0));
+                }
+                next_note += 1;
+            }
+            let ok = self.run(&mut left[start..end], &mut right[start..end]);
+            if !ok {
+                left[start..end].fill(0.0);
+                right[start..end].fill(0.0);
+            }
+            start = end;
+        }
+    }
+
+    fn run(&mut self, left: &mut [f32], right: &mut [f32]) -> bool {
+        let n = left.len();
+        let Some(processor) = self.processor.as_mut() else {
+            return false;
+        };
+        if !processor.is_started() && processor.start_processing().is_err() {
+            return false;
+        }
+        let Ok(started) = processor.as_started_mut() else {
+            return false;
+        };
+        self.input[0][..n].copy_from_slice(left);
+        self.input[1][..n].copy_from_slice(right);
+        let [in_l, in_r] = &mut self.input;
+        let [out_l, out_r] = &mut self.output;
+        let inputs = self.in_ports.with_input_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_input_only(
+                [&mut in_l[..n], &mut in_r[..n]]
+                    .into_iter()
+                    .map(InputChannel::variable),
+            ),
+        }]);
+        let mut outputs = self.out_ports.with_output_buffers([AudioPortBuffer {
+            latency: 0,
+            channels: AudioPortBufferType::f32_output_only(
+                [&mut out_l[..n], &mut out_r[..n]].into_iter(),
+            ),
+        }]);
+        self.out_events.clear();
+        let input_events = InputEvents::from_buffer(&self.events);
+        let mut output_events = OutputEvents::from_buffer(&mut self.out_events);
+        let result = started.process(
+            &inputs,
+            &mut outputs,
+            &input_events,
+            &mut output_events,
+            Some(self.steady_time),
+            None,
+        );
+        self.steady_time += n as u64;
+        if result.is_err() {
+            return false;
+        }
+        left.copy_from_slice(&out_l[..n]);
+        right.copy_from_slice(&out_r[..n]);
+        true
+    }
+}
