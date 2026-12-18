@@ -30,7 +30,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] Export: WAV 16/24/32-bit float stereo mixdown
 - [x] MIDI keyboard input to the selected channel
 
-## v0.2 "Open Door"
+## v0.2 "Open Door" (ready for v0.2.0)
 
 - [x] CLAP hosting (scan, load, GUI, state, parameter automation): instruments and mixer-slot effects
 - [x] Automation clips
