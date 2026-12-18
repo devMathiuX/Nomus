@@ -1,4 +1,4 @@
-//! The "Export WAV" dialog.
+//! The "Export audio" dialog (WAV or FLAC).
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, Ui, vec2};
 use nomus_engine::RenderPlan;
@@ -7,27 +7,44 @@ use super::{FileRequest, Shell};
 
 const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 
-/// Sample format of a WAV export.
+/// File type and sample format of an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExportFormat {
-    /// 16-bit integer (dithered).
+    /// WAV, 16-bit integer (dithered).
     Wav16,
-    /// 24-bit integer.
+    /// WAV, 24-bit integer.
     #[default]
     Wav24,
-    /// 32-bit float.
+    /// WAV, 32-bit float.
     Wav32Float,
+    /// FLAC, 16-bit (dithered).
+    Flac16,
+    /// FLAC, 24-bit.
+    Flac24,
 }
 
 impl ExportFormat {
-    const ALL: [Self; 3] = [Self::Wav16, Self::Wav24, Self::Wav32Float];
+    const ALL: [Self; 5] = [
+        Self::Wav16,
+        Self::Wav24,
+        Self::Wav32Float,
+        Self::Flac16,
+        Self::Flac24,
+    ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Wav16 => "16-bit",
-            Self::Wav24 => "24-bit",
-            Self::Wav32Float => "32-bit float",
+            Self::Wav16 => "WAV 16-bit",
+            Self::Wav24 => "WAV 24-bit",
+            Self::Wav32Float => "WAV 32-bit float",
+            Self::Flac16 => "FLAC 16-bit",
+            Self::Flac24 => "FLAC 24-bit",
         }
+    }
+
+    /// Whether this format writes a FLAC file.
+    pub fn is_flac(self) -> bool {
+        matches!(self, Self::Flac16 | Self::Flac24)
     }
 }
 
@@ -73,7 +90,7 @@ impl Shell {
     }
 
     pub(super) fn export_menu_item(&mut self, ui: &mut Ui) {
-        let text = format!("Export WAV…    {}", ui.ctx().format_shortcut(&EXPORT));
+        let text = format!("Export audio…    {}", ui.ctx().format_shortcut(&EXPORT));
         if ui.button(text).clicked() {
             self.open_export();
             ui.close();
@@ -89,7 +106,7 @@ impl Shell {
         let mut go = false;
         let song = self.song_mode;
         let settings = &mut self.export.settings;
-        egui::Window::new("Export WAV")
+        egui::Window::new("Export audio")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)

@@ -1,8 +1,11 @@
-//! WAV export round trips through `hound`.
+//! Export round trips: WAV through `hound`, FLAC through the sample loader (symphonia).
 
 use nomus_core::{Command, Project};
 use nomus_engine::RenderPlan;
-use nomus_io::{BitDepth, ExportJob, export_wav, write_wav};
+use nomus_io::{
+    BitDepth, Container, ExportError, ExportJob, export, export_wav, load_sample, write_flac,
+    write_wav,
+};
 
 fn temp(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("nomus-export-{name}-{}.wav", std::process::id()))
@@ -73,6 +76,7 @@ fn pattern_export_has_body_and_silent_tail() {
         loops: 2,
         tail_seconds: 2.0,
         depth: BitDepth::Float32,
+        container: Container::Wav,
     };
     // 2 bars at 120 BPM = 4 s, plus 2 s tail.
     assert_eq!(job.frames(), 6 * 48_000);
@@ -95,4 +99,45 @@ fn pattern_export_has_body_and_silent_tail() {
             .any(|v| v.abs() > 0.05)
     );
     std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn flac_round_trips_losslessly_at_24_bit() {
+    let left: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.01).sin() * 0.8).collect();
+    let right: Vec<f32> = left.iter().map(|v| -v * 0.5).collect();
+    let path = temp("flac24").with_extension("flac");
+    write_flac(&path, &left, &right, 48_000, BitDepth::Int24).unwrap();
+    let wav_size = left.len() * 2 * 3;
+    let flac_size = std::fs::metadata(&path).unwrap().len() as usize;
+    assert!(flac_size < wav_size, "compressed: {flac_size} < {wav_size}");
+    let s = load_sample(&path, 48_000).unwrap();
+    assert_eq!(s.left.len(), left.len());
+    let lsb = 1.0 / 8_388_607.0;
+    for (i, (a, b)) in s.left.iter().zip(&left).enumerate() {
+        assert!((a - b).abs() <= 2.0 * lsb, "left[{i}]: {a} vs {b}");
+    }
+    for (a, b) in s.right.iter().zip(&right) {
+        assert!((a - b).abs() <= 2.0 * lsb);
+    }
+    std::fs::remove_file(&path).ok();
+}
+
+#[test]
+fn flac_rejects_float_samples() {
+    let path = temp("flac-float").with_extension("flac");
+    assert!(matches!(
+        write_flac(&path, &[0.0], &[0.0], 48_000, BitDepth::Float32),
+        Err(ExportError::Unsupported { .. })
+    ));
+    let p = Project::with_default_kit();
+    let job = ExportJob {
+        plan: RenderPlan::compile(&p, p.patterns[0].id),
+        sample_rate: 48_000,
+        loops: 1,
+        tail_seconds: 0.0,
+        depth: BitDepth::Float32,
+        container: Container::Flac,
+    };
+    assert!(export(&path, &job).is_err());
+    assert!(!path.exists());
 }

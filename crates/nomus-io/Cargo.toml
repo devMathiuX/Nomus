@@ -15,6 +15,7 @@ symphonia.workspace = true
 rubato.workspace = true
 nomus-dsp.workspace = true
 hound.workspace = true
+flacenc.workspace = true
 midir.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true

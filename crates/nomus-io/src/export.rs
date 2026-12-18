@@ -1,4 +1,4 @@
-//! Offline mixdown to WAV (hound).
+//! Offline mixdown to WAV (hound) or FLAC (flacenc).
 
 use std::path::{Path, PathBuf};
 
@@ -30,6 +30,26 @@ impl BitDepth {
     }
 }
 
+/// File type of an export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Container {
+    /// RIFF WAVE.
+    #[default]
+    Wav,
+    /// Lossless FLAC (16- or 24-bit integer only).
+    Flac,
+}
+
+impl Container {
+    /// File extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+        }
+    }
+}
+
 /// Why an export failed.
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
@@ -40,6 +60,14 @@ pub enum ExportError {
         path: PathBuf,
         /// Underlying error.
         message: String,
+    },
+    /// The sample format cannot be stored in the container (FLAC has no float samples).
+    #[error("{container:?} cannot store {depth:?} samples")]
+    Unsupported {
+        /// Requested container.
+        container: Container,
+        /// Requested depth.
+        depth: BitDepth,
     },
 }
 
@@ -56,6 +84,8 @@ pub struct ExportJob {
     pub tail_seconds: f32,
     /// Sample format.
     pub depth: BitDepth,
+    /// File type.
+    pub container: Container,
 }
 
 impl ExportJob {
@@ -69,14 +99,91 @@ impl ExportJob {
 }
 
 /// Renders `job` with the live engine code path and writes it to `path` atomically
-/// (temporary file, then rename). Returns the number of frames written.
-pub fn export_wav(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
+/// (temporary file, then rename) in the job's container. Returns the frames written.
+pub fn export(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
+    if job.container == Container::Flac && job.depth == BitDepth::Float32 {
+        return Err(ExportError::Unsupported {
+            container: job.container,
+            depth: job.depth,
+        });
+    }
     let frames = job.frames();
     let steps = u64::from(job.plan.length) * u64::from(job.loops.max(1));
     let (left, right) =
         render_offline_steps(job.plan.clone(), job.sample_rate as f32, frames, 512, steps);
-    write_wav(path, &left, &right, job.sample_rate, job.depth)?;
+    match job.container {
+        Container::Wav => write_wav(path, &left, &right, job.sample_rate, job.depth)?,
+        Container::Flac => write_flac(path, &left, &right, job.sample_rate, job.depth)?,
+    }
     Ok(left.len())
+}
+
+/// [`export`] for a WAV job (kept for callers that only write WAV).
+pub fn export_wav(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
+    export(
+        path,
+        &ExportJob {
+            container: Container::Wav,
+            ..job.clone()
+        },
+    )
+}
+
+/// Writes stereo `left`/`right` to a FLAC file at `path` atomically. `depth` must be
+/// 16- or 24-bit; 16-bit is TPDF-dithered like WAV.
+pub fn write_flac(
+    path: &Path,
+    left: &[f32],
+    right: &[f32],
+    sample_rate: u32,
+    depth: BitDepth,
+) -> Result<(), ExportError> {
+    use flacenc::component::BitRepr;
+    use flacenc::error::Verify;
+
+    let err = |e: &dyn std::fmt::Display| ExportError::Write {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    };
+    let (bits, full_scale) = match depth {
+        BitDepth::Int16 => (16, 32_767.0),
+        BitDepth::Int24 => (24, 8_388_607.0),
+        BitDepth::Float32 => {
+            return Err(ExportError::Unsupported {
+                container: Container::Flac,
+                depth,
+            });
+        }
+    };
+    let mut dither = Tpdf(0x9E37_79B9);
+    let mut samples = Vec::with_capacity(left.len() * 2);
+    for (&l, &r) in left.iter().zip(right) {
+        for s in [l, r] {
+            let d = if depth == BitDepth::Int16 {
+                dither.next()
+            } else {
+                0.0
+            };
+            samples.push(quantize(s, full_scale, d));
+        }
+    }
+    let config = flacenc::config::Encoder::default()
+        .into_verified()
+        .map_err(|(_, e)| err(&e))?;
+    let source = flacenc::source::MemSource::from_samples(&samples, 2, bits, sample_rate as usize);
+    let stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
+        .map_err(|e| err(&e))?;
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream.write(&mut sink).map_err(|e| err(&e))?;
+    let mut bytes = sink.as_slice().to_vec();
+    fix_min_block_size(&mut bytes);
+    let tmp = path.with_extension("flac.tmp");
+    std::fs::write(&tmp, &bytes)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            err(&e)
+        })
 }
 
 /// Writes stereo `left`/`right` to a WAV file at `path` atomically.
@@ -127,6 +234,17 @@ pub fn write_wav(
         let _ = std::fs::remove_file(&tmp);
         err(&e)
     })
+}
+
+/// flacenc records the shorter final block as STREAMINFO's minimum block size. The FLAC
+/// format excludes the last block from that field, and decoders (symphonia among them)
+/// reject such files, so set the minimum to the fixed block size.
+fn fix_min_block_size(bytes: &mut [u8]) {
+    // "fLaC", then the STREAMINFO header (type 0, length 34), then min and max block size.
+    if bytes.len() >= 12 && &bytes[..4] == b"fLaC" && matches!(bytes[4], 0x00 | 0x80) {
+        let max = [bytes[10], bytes[11]];
+        bytes[8..10].copy_from_slice(&max);
+    }
 }
 
 /// Scales, adds dither (in LSBs), rounds and clamps to the integer range.

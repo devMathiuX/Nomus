@@ -10,7 +10,9 @@ mod midi;
 mod output;
 mod sample;
 
-pub use export::{BitDepth, ExportError, ExportJob, export_wav, write_wav};
+pub use export::{
+    BitDepth, Container, ExportError, ExportJob, export, export_wav, write_flac, write_wav,
+};
 pub use midi::{MidiInputs, parse_midi};
 pub use output::{AudioOutput, OutputError};
 pub use sample::{AUDIO_EXTENSIONS, MAX_SAMPLE_SECONDS, SampleError, is_audio_file, load_sample};
