@@ -4,6 +4,8 @@
 
 mod plugins;
 mod session;
+mod update;
+mod updater;
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +16,7 @@ use nomus_ui::{
     ExportFormat, ExportSettings, FileRequest, RecordRequest, SampleBackend, SampleData, Shell,
 };
 use session::{AUTOSAVE_SECONDS, Session};
+use updater::Updater;
 
 struct NomusApp {
     shell: Shell,
@@ -28,6 +31,9 @@ struct NomusApp {
     session: Session,
     autosaved_revision: u64,
     last_autosave: f64,
+    updater: Updater,
+    /// Start the updated version once this one has exited.
+    relaunch_on_exit: bool,
 }
 
 impl NomusApp {
@@ -296,11 +302,21 @@ impl eframe::App for NomusApp {
         if let Some(req) = self.shell.take_record_request() {
             self.handle_record_request(req);
         }
+        if self.shell.take_update_check_request() {
+            self.updater.check(ui.ctx(), true);
+        }
+        if self.updater.ui(ui.ctx()) == updater::Action::Restart && self.confirm_discard() {
+            self.relaunch_on_exit = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.maybe_autosave(ui.ctx());
     }
 
     fn on_exit(&mut self) {
         self.session.close();
+        if self.relaunch_on_exit {
+            self.updater.relaunch();
+        }
     }
 }
 
@@ -397,6 +413,8 @@ fn main() -> Result<()> {
             } else if let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty()) {
                 shell.notify(format!("MIDI input: {}", m.port_names().join(", ")), false);
             }
+            let mut updater = Updater::new(session.data_dir().map(Path::to_path_buf));
+            updater.check_on_startup(&cc.egui_ctx);
             Ok(Box::new(NomusApp {
                 shell,
                 audio,
@@ -406,6 +424,8 @@ fn main() -> Result<()> {
                 session,
                 autosaved_revision: 0,
                 last_autosave: 0.0,
+                updater,
+                relaunch_on_exit: false,
             }))
         }),
     )

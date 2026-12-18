@@ -18,16 +18,15 @@ All notable changes to this project are documented here. The format follows
   listing through clack-host (groundwork for CLAP hosting).
 - CLAP instrument plugins: scan from the browser's Plugins tab (on request, never at
   start-up) and double-click to add a plugin channel. Steps, piano-roll notes, auditions
-  and live MIDI play it sample-accurately; processing stays allocation-free. Exports
-  (whole mix and stems) render plugin channels with fresh instances. Plugin state is
-  saved in the project (base64, CLAP state extension) and restored on load. Plugin
-  editors open in their own floating window from the instrument settings (timers and
-  main-thread callbacks are serviced only while an editor is open, so idle stays idle).
-  Embedded-only editors and effect plugins are still to come.
-
-- Flatpak manifest (`packaging/flatpak`, app id `io.github.devmathiux.Nomus`) with
-  AppStream metadata; a workflow builds a `.flatpak` bundle and attaches it to releases.
-  CLAP plugins are found in `~/.clap` and in LinuxAudio plugin extensions.
+  and live MIDI play it sample-accurately; processing stays allocation-free. Plugin
+  editors, saved plugin state, effect plugins and export with plugins are still to come.
+- In-app updates: once a day Nomus checks GitHub for a newer release and offers it in a
+  pop-up (update now, later, skip this version). The package for the current install
+  (Windows zip, Linux AppImage or tar.gz, macOS dmg) is downloaded, verified against the
+  release's SHA-256 list and put in place; "Restart now" opens the new version. Also
+  under About > Check for updates. `NOMUS_NO_UPDATE_CHECK=1` turns the daily check off.
+- Download page at https://devmathiux.github.io/Nomus/ (GitHub Pages, `site/`): offers
+  the latest release's package for the visitor's system, in English and Spanish.
 
 - Automation clips: right-click a channel name, Automate, Volume or Pan to add a clip
   to the Playlist. Double-click it to edit the curve (click adds a point, drag moves,
