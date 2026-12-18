@@ -153,6 +153,14 @@ impl Shell {
         });
     }
 
+    /// Whether `path` is an audio file the sample backend can load.
+    pub(super) fn is_audio_file(&self, path: &Path) -> bool {
+        self.browser
+            .backend
+            .as_ref()
+            .is_some_and(|b| b.is_audio_file(path))
+    }
+
     /// The file currently selected in the browser.
     pub(super) fn selected_sample(&self) -> Option<&Path> {
         self.browser.selected.as_deref()

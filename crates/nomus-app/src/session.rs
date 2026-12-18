@@ -64,6 +64,37 @@ impl Session {
         self.dir.as_ref().map(|d| d.join("recordings"))
     }
 
+    fn input_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("input-device"))
+    }
+
+    /// The recording input the user chose last time, if any.
+    pub fn input_device(&self) -> Option<String> {
+        let name = std::fs::read_to_string(self.input_path()?).ok()?;
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// Remembers the recording input (`None` = system default).
+    pub fn save_input_device(&self, name: Option<&str>) {
+        let Some(path) = self.input_path() else {
+            return;
+        };
+        let result = match name {
+            Some(n) => std::fs::write(&path, n),
+            None => std::fs::remove_file(&path).or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }),
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "could not save the input device choice");
+        }
+    }
+
     fn lock_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("session.lock"))
     }

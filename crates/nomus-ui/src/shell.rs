@@ -448,6 +448,31 @@ impl Shell {
         }
     }
 
+    /// Audio files dropped outside the Playlist: new sampler channels on the Channel
+    /// Rack, Playlist clips at the song end anywhere else.
+    fn handle_dropped_files(&mut self, ui: &Ui) {
+        let dropped: Vec<std::path::PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if dropped.is_empty() {
+            return;
+        }
+        if self.tab == Tab::ChannelRack {
+            for path in &dropped {
+                if self.is_audio_file(path) {
+                    self.add_sampler_channel(path);
+                }
+            }
+        } else {
+            self.drop_audio_files(&dropped, None);
+            self.tab = Tab::Playlist;
+        }
+    }
+
     fn edit(&mut self, cmd: Command) {
         self.plan_dirty = true;
         // Commands built from the current UI state are valid by construction; a rejected
@@ -567,6 +592,9 @@ impl Shell {
                     });
             });
 
+        if self.tab != Tab::Playlist {
+            self.handle_dropped_files(ui);
+        }
         if self.about_open {
             self.about(ui, beat);
         }
