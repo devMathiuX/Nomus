@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - Audio recording: with record armed in song mode, the default audio input is recorded
   while the transport runs (32-bit float WAV next to the project) and placed as an audio
   clip where playback started, on the first free track. One undo step.
+- `nomus-plugins`: CLAP bundle discovery (standard paths and `CLAP_PATH`) and plugin
+  listing through clack-host (groundwork for CLAP hosting).
 
 ## [0.1.0] - 2026-12-17 "First Beat"
 
