@@ -133,6 +133,66 @@ impl Shell {
         self.set_song_mode(song);
     }
 
+    /// Places dropped audio files as clips: from `at` = (track, start) downwards, or at
+    /// the song end on free tracks. Each clip is as long as its file. One undo step.
+    pub(super) fn drop_audio_files(
+        &mut self,
+        paths: &[std::path::PathBuf],
+        at: Option<(u16, u32)>,
+    ) {
+        let audio: Vec<&std::path::PathBuf> =
+            paths.iter().filter(|p| self.is_audio_file(p)).collect();
+        if audio.is_empty() {
+            if !paths.is_empty() {
+                self.notify(
+                    "Only audio files (wav, mp3, flac, ogg, aiff) can be dropped here",
+                    true,
+                );
+            }
+            return;
+        }
+        let song_end = if self.project.playlist.clips.is_empty() {
+            0
+        } else {
+            self.project.song_length()
+        };
+        let (first_track, start) = at.unwrap_or((0, song_end));
+        let steps_per_second = f64::from(self.project.bpm) / 60.0 * 4.0;
+        let mut out = self.project.playlist.clips.clone();
+        let mut failed = 0;
+        for path in audio {
+            let Some(sample) = self.sample(path) else {
+                failed += 1;
+                continue;
+            };
+            let length = ((f64::from(sample.seconds()) * steps_per_second).ceil() as u32).max(1);
+            let end = start + length;
+            let free = |t: u16| {
+                !out.iter()
+                    .any(|c| c.track == t && c.start < end && c.end() > start)
+            };
+            let track = (first_track..PLAYLIST_TRACKS)
+                .chain(0..first_track)
+                .find(|t| free(*t))
+                .unwrap_or(first_track);
+            out.push(Clip {
+                track,
+                start,
+                length,
+                source: ClipSource::Audio {
+                    path: path.to_string_lossy().into_owned(),
+                },
+            });
+        }
+        if out.len() != self.project.playlist.clips.len() {
+            self.edit(Command::SetClips(out));
+            self.set_song_mode(true);
+        }
+        if failed > 0 {
+            tracing::warn!(failed, "dropped files could not be decoded");
+        }
+    }
+
     fn snap_steps(&self) -> u32 {
         if self.playlist.snap_beats {
             4
@@ -244,6 +304,39 @@ impl Shell {
         let step_at = |x: f32| ((x - HEADER_W) / step_w).max(0.0) as u32;
         let snapped = |x: f32| (step_at(x) + snap / 2) / snap * snap;
         let floor_snapped = |x: f32| step_at(x) / snap * snap;
+
+        // Audio files dragged in from the system: highlight the target, place on drop.
+        let pointer_in = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|q| resp.rect.contains(*q))
+            .map(|q| q - o);
+        let track_at = |q: Pos2| {
+            ((q.y - RULER_H) / TRACK_H)
+                .floor()
+                .clamp(0.0, f32::from(PLAYLIST_TRACKS - 1)) as u16
+        };
+        if ui.input(|i| !i.raw.hovered_files.is_empty())
+            && let Some(q) = pointer_in
+        {
+            let y = RULER_H + f32::from(track_at(q)) * TRACK_H;
+            let x = HEADER_W + floor_snapped(q.x) as f32 * step_w;
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x, y), pos2(content.x, y + TRACK_H)).translate(o),
+                CornerRadius::same(4),
+                p.accent_ion.gamma_multiply(0.25),
+            );
+        }
+        let dropped: Vec<std::path::PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            let at = pointer_in.map(|q| (track_at(q), floor_snapped(q.x)));
+            self.drop_audio_files(&dropped, at);
+        }
 
         // Tracks and grid.
         for t in 0..PLAYLIST_TRACKS {
@@ -592,5 +685,45 @@ mod tests {
         assert_eq!(hit(&clips, &[true], 8.0, mid), Some((0, false)));
         assert_eq!(hit(&clips, &[true], 8.0, edge), Some((0, true)));
         assert_eq!(hit(&clips, &[false], 8.0, mid), None);
+    }
+
+    /// One second of silence for any `.wav` path.
+    struct OneSecond;
+
+    impl crate::SampleBackend for OneSecond {
+        fn load(&self, _: &std::path::Path) -> Result<crate::SampleData, String> {
+            Ok(crate::SampleData {
+                left: vec![0.0; 48_000],
+                right: vec![0.0; 48_000],
+                sample_rate: 48_000,
+            })
+        }
+
+        fn is_audio_file(&self, path: &std::path::Path) -> bool {
+            path.extension().is_some_and(|e| e == "wav")
+        }
+    }
+
+    #[test]
+    fn dropped_audio_files_become_clips_as_long_as_the_file() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        shell.set_sample_backend(Box::new(OneSecond), None);
+        let files = [
+            std::path::PathBuf::from("/x/a.wav"),
+            std::path::PathBuf::from("/x/notes.txt"),
+            std::path::PathBuf::from("/x/b.wav"),
+        ];
+        shell.drop_audio_files(&files, Some((2, 16)));
+        let clips = &shell.project.playlist.clips;
+        assert_eq!(clips.len(), 2, "the text file is skipped");
+        // 120 BPM: 8 steps per second.
+        assert!(clips.iter().all(|c| c.start == 16 && c.length == 8));
+        let mut tracks: Vec<u16> = clips.iter().map(|c| c.track).collect();
+        tracks.sort_unstable();
+        assert_eq!(tracks, vec![2, 3], "second file goes to the next free track");
+        assert!(shell.song_mode);
+        assert!(shell.history.undo(&mut shell.project));
+        assert!(shell.project.playlist.clips.is_empty(), "one undo step");
     }
 }

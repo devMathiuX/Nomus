@@ -34,6 +34,11 @@ All notable changes to this project are documented here. The format follows
   curve, holding the last value after a clip; loops starting mid-curve start from the
   value the song has there.
 
+- Drop audio files (wav, mp3, flac, ogg, aiff) from the file manager onto the Playlist:
+  each becomes a clip as long as the file, at the drop position (next free tracks for
+  several files). Dropped on the Channel Rack they become sampler channels; anywhere
+  else they go to the song end.
+
 ### Changed
 
 - Channel name buttons in the rack have a fixed width; long names end with an ellipsis.
