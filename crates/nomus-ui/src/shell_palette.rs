@@ -31,6 +31,7 @@ pub(super) enum Action {
     ExportMidi,
     ImportMidi,
     NewVariation,
+    Shortcuts,
     ScanPlugins,
     ToggleTheme,
     ToggleReduceMotion,
@@ -38,33 +39,74 @@ pub(super) enum Action {
     About,
 }
 
-/// Name, shortcut hint and action of every palette entry, in display order.
-const ACTIONS: &[(&str, &str, Action)] = &[
-    ("Play / Stop", "Space", Action::PlayStop),
-    ("Record arm", "R", Action::ToggleRecord),
-    ("Metronome on/off", "M", Action::ToggleMetronome),
-    ("Pattern mode", "", Action::PatternMode),
-    ("Song mode", "", Action::SongMode),
-    ("Undo", "Ctrl+Z", Action::Undo),
-    ("Redo", "Ctrl+Shift+Z", Action::Redo),
-    ("Show Channel Rack", "F6", Action::ShowTab(Tab::ChannelRack)),
-    ("Show Piano Roll", "F7", Action::ShowTab(Tab::PianoRoll)),
-    ("Show Playlist", "F5", Action::ShowTab(Tab::Playlist)),
-    ("Show Mixer", "F9", Action::ShowTab(Tab::Mixer)),
-    ("Show/hide browser", "Ctrl+B", Action::ToggleBrowser),
-    ("New project", "Ctrl+N", Action::New),
-    ("Open project…", "Ctrl+O", Action::Open),
-    ("Save project", "Ctrl+S", Action::Save),
-    ("Save project as…", "Ctrl+Shift+S", Action::SaveAs),
-    ("Export audio…", "Ctrl+R", Action::Export),
-    ("Export pattern as MIDI…", "", Action::ExportMidi),
-    ("Import MIDI…", "", Action::ImportMidi),
-    ("New pattern variation", "", Action::NewVariation),
-    ("Scan for plugins", "", Action::ScanPlugins),
-    ("Toggle light/dark theme", "", Action::ToggleTheme),
-    ("Reduce motion on/off", "", Action::ToggleReduceMotion),
-    ("Check for updates", "", Action::CheckUpdates),
-    ("About Nomus", "", Action::About),
+impl Action {
+    /// Stable name used in the keymap file.
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::PlayStop => "play_stop",
+            Self::ToggleRecord => "record_arm",
+            Self::ToggleMetronome => "metronome",
+            Self::PatternMode => "pattern_mode",
+            Self::SongMode => "song_mode",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::ShowTab(Tab::ChannelRack) => "show_channel_rack",
+            Self::ShowTab(Tab::PianoRoll) => "show_piano_roll",
+            Self::ShowTab(Tab::Playlist) => "show_playlist",
+            Self::ShowTab(Tab::Mixer) => "show_mixer",
+            Self::ToggleBrowser => "toggle_browser",
+            Self::New => "new",
+            Self::Open => "open",
+            Self::Save => "save",
+            Self::SaveAs => "save_as",
+            Self::Export => "export_audio",
+            Self::ExportMidi => "export_midi",
+            Self::ImportMidi => "import_midi",
+            Self::NewVariation => "new_variation",
+            Self::Shortcuts => "keyboard_shortcuts",
+            Self::ScanPlugins => "scan_plugins",
+            Self::ToggleTheme => "toggle_theme",
+            Self::ToggleReduceMotion => "reduce_motion",
+            Self::CheckUpdates => "check_updates",
+            Self::About => "about",
+        }
+    }
+
+    /// The action named `id` (see [`id`](Self::id)).
+    pub(super) fn from_id(id: &str) -> Option<Self> {
+        ACTIONS.iter().map(|(_, a)| *a).find(|a| a.id() == id)
+    }
+}
+
+/// Name and action of every palette entry, in display order. Shortcut hints come from
+/// the keymap.
+pub(super) const ACTIONS: &[(&str, Action)] = &[
+    ("Play / Stop", Action::PlayStop),
+    ("Record arm", Action::ToggleRecord),
+    ("Metronome on/off", Action::ToggleMetronome),
+    ("Pattern mode", Action::PatternMode),
+    ("Song mode", Action::SongMode),
+    ("Undo", Action::Undo),
+    ("Redo", Action::Redo),
+    ("Show Channel Rack", Action::ShowTab(Tab::ChannelRack)),
+    ("Show Piano Roll", Action::ShowTab(Tab::PianoRoll)),
+    ("Show Playlist", Action::ShowTab(Tab::Playlist)),
+    ("Show Mixer", Action::ShowTab(Tab::Mixer)),
+    ("Show/hide browser", Action::ToggleBrowser),
+    ("New project", Action::New),
+    ("Open project…", Action::Open),
+    ("Save project", Action::Save),
+    ("Save project as…", Action::SaveAs),
+    ("Export audio…", Action::Export),
+    ("Export pattern as MIDI…", Action::ExportMidi),
+    ("Import MIDI…", Action::ImportMidi),
+    ("New pattern variation", Action::NewVariation),
+    ("Keyboard shortcuts…", Action::Shortcuts),
+    ("Scan for plugins", Action::ScanPlugins),
+    ("Toggle light/dark theme", Action::ToggleTheme),
+    ("Reduce motion on/off", Action::ToggleReduceMotion),
+    ("Check for updates", Action::CheckUpdates),
+    ("About Nomus", Action::About),
 ];
 
 /// Palette state.
@@ -108,11 +150,11 @@ pub(super) fn score(name: &str, query: &str) -> Option<i32> {
 }
 
 /// Entries matching `query`, best first (ties keep display order).
-fn matches(query: &str) -> Vec<(&'static str, &'static str, Action)> {
+fn matches(query: &str) -> Vec<(&'static str, Action)> {
     let mut found: Vec<(i32, usize)> = ACTIONS
         .iter()
         .enumerate()
-        .filter_map(|(i, (name, _, _))| score(name, query).map(|s| (s, i)))
+        .filter_map(|(i, (name, _))| score(name, query).map(|s| (s, i)))
         .collect();
     found.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
     found
@@ -143,7 +185,10 @@ impl Shell {
             return;
         }
         let p = self.palette;
-        let found = matches(&self.palette_state.query);
+        let found: Vec<(&str, String, Action)> = matches(&self.palette_state.query)
+            .into_iter()
+            .map(|(name, action)| (name, self.keymap.hint(ui.ctx(), action), action))
+            .collect();
         let (up, down, enter, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -195,7 +240,7 @@ impl Shell {
                                     RichText::new(*name).color(p.text_primary),
                                 )
                                 .shortcut_text(
-                                    RichText::new(*keys)
+                                    RichText::new(keys.as_str())
                                         .monospace()
                                         .size(11.0)
                                         .color(p.text_muted),
@@ -223,7 +268,7 @@ impl Shell {
         }
     }
 
-    fn run_action(&mut self, ui: &mut Ui, action: Action) {
+    pub(super) fn run_action(&mut self, ui: &mut Ui, action: Action) {
         let now = ui.input(|i| i.time);
         match action {
             Action::PlayStop => self.toggle_play(now),
@@ -243,6 +288,7 @@ impl Shell {
             Action::ExportMidi => self.export_midi(),
             Action::ImportMidi => self.files.request = Some(FileRequest::ImportMidi),
             Action::NewVariation => self.add_variation(),
+            Action::Shortcuts => self.keys.open = true,
             Action::ScanPlugins => {
                 self.scan_plugins();
                 self.plugins.showing = true;
@@ -273,8 +319,11 @@ mod tests {
         assert!(score("Save project", "sp").is_some());
         assert!(score("Save project", "sv").is_some(), "subsequence");
         assert!(score("Save project", "SAVE") > score("Save project as…", "proj"));
-        assert_eq!(matches("save")[0].2, Action::Save);
-        assert_eq!(matches("mixer")[0].2, Action::ShowTab(Tab::Mixer));
+        assert_eq!(matches("save")[0].1, Action::Save);
+        assert_eq!(matches("mixer")[0].1, Action::ShowTab(Tab::Mixer));
+        for (_, a) in ACTIONS {
+            assert_eq!(Action::from_id(a.id()), Some(*a), "ids are unique");
+        }
         assert_eq!(matches("").len(), MAX_RESULTS);
         assert!(matches("qqqq").is_empty());
     }

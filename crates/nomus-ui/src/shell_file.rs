@@ -6,16 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Key, KeyboardShortcut, Modifiers, RichText, Ui};
+use egui::{RichText, Ui};
 use nomus_core::{History, Project};
 
 use super::Shell;
-
-const NEW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
-const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
-const SAVE_AS: KeyboardShortcut =
-    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+use super::command_palette::Action;
 
 /// How long a status message stays visible, in seconds.
 const NOTICE_SECONDS: f64 = 4.0;
@@ -99,26 +94,6 @@ impl Shell {
         self.files.notice = Some((message.into(), error, f64::NAN));
     }
 
-    pub(super) fn handle_file_shortcuts(&mut self, ui: &mut Ui) {
-        let req = ui.input_mut(|i| {
-            if i.consume_shortcut(&SAVE_AS) {
-                Some(FileRequest::SaveAs)
-            } else if i.consume_shortcut(&SAVE) {
-                Some(FileRequest::Save)
-            } else if i.consume_shortcut(&OPEN) {
-                Some(FileRequest::Open)
-            } else if i.consume_shortcut(&NEW) {
-                Some(FileRequest::New)
-            } else {
-                None
-            }
-        });
-        if req.is_some() {
-            self.files.request = req;
-        }
-        self.handle_export_shortcut(ui);
-    }
-
     pub(super) fn update_title(&mut self, ui: &Ui) {
         let name = self
             .files
@@ -143,17 +118,18 @@ impl Shell {
 
     pub(super) fn file_menu(&mut self, ui: &mut Ui) {
         ui.menu_button("File", |ui| {
-            let mut item = |ui: &mut Ui, label: &str, shortcut: &KeyboardShortcut, req| {
-                let text = format!("{label}    {}", ui.ctx().format_shortcut(shortcut));
+            let keymap = &self.keymap;
+            let mut item = |ui: &mut Ui, label: &str, action, req| {
+                let text = format!("{label}    {}", keymap.hint(ui.ctx(), action));
                 if ui.button(text).clicked() {
                     self.files.request = Some(req);
                     ui.close();
                 }
             };
-            item(ui, "New", &NEW, FileRequest::New);
-            item(ui, "Open…", &OPEN, FileRequest::Open);
-            item(ui, "Save", &SAVE, FileRequest::Save);
-            item(ui, "Save as…", &SAVE_AS, FileRequest::SaveAs);
+            item(ui, "New", Action::New, FileRequest::New);
+            item(ui, "Open…", Action::Open, FileRequest::Open);
+            item(ui, "Save", Action::Save, FileRequest::Save);
+            item(ui, "Save as…", Action::SaveAs, FileRequest::SaveAs);
             ui.separator();
             self.export_menu_item(ui);
             if ui.button("Export pattern as MIDI…").clicked() {

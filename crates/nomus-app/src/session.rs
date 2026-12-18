@@ -95,6 +95,24 @@ impl Session {
         }
     }
 
+    fn keymap_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("keymap.txt"))
+    }
+
+    /// The saved keyboard shortcuts (keymap text), if the user changed any.
+    pub fn keymap(&self) -> Option<String> {
+        std::fs::read_to_string(self.keymap_path()?).ok()
+    }
+
+    /// Saves the keyboard shortcuts.
+    pub fn save_keymap(&self, text: &str) {
+        if let Some(path) = self.keymap_path()
+            && let Err(e) = std::fs::write(&path, text)
+        {
+            tracing::warn!(error = %e, "could not save the keyboard shortcuts");
+        }
+    }
+
     fn lock_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("session.lock"))
     }
