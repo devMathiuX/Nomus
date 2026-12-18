@@ -2492,6 +2492,7 @@ dependencies = [
  "egui",
  "nomus-core",
  "nomus-io",
+ "nomus-plugins",
  "nomus-project",
  "nomus-ui",
  "rfd",

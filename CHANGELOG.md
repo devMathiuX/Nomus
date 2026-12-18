@@ -16,6 +16,14 @@ All notable changes to this project are documented here. The format follows
   clip where playback started, on the first free track. One undo step.
 - `nomus-plugins`: CLAP bundle discovery (standard paths and `CLAP_PATH`) and plugin
   listing through clack-host (groundwork for CLAP hosting).
+- CLAP instrument plugins: scan from the browser's Plugins tab (on request, never at
+  start-up) and double-click to add a plugin channel. Steps, piano-roll notes, auditions
+  and live MIDI play it sample-accurately; processing stays allocation-free. Plugin
+  editors, saved plugin state, effect plugins and export with plugins are still to come.
+
+### Changed
+
+- Channel name buttons in the rack have a fixed width; long names end with an ellipsis.
 
 ## [0.1.0] - 2026-12-17 "First Beat"
 
