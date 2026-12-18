@@ -119,6 +119,43 @@ impl NomusApp {
                 self.save(true);
             }
             FileRequest::Export(settings) => self.export(settings),
+            FileRequest::ImportMidi => {
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("MIDI file", &["mid", "midi"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                let name = path
+                    .file_stem()
+                    .map_or_else(|| "MIDI".into(), |s| s.to_string_lossy().into_owned());
+                match std::fs::read(&path) {
+                    Ok(data) => self.shell.import_midi(&name, &data),
+                    Err(e) => self
+                        .shell
+                        .notify(format!("Could not read {name}: {e}"), true),
+                }
+            }
+            FileRequest::ExportMidi { name, data } => {
+                let Some(mut path) = rfd::FileDialog::new()
+                    .add_filter("MIDI file", &["mid"])
+                    .set_file_name(format!("{name}.mid"))
+                    .save_file()
+                else {
+                    return;
+                };
+                if path.extension().is_none() {
+                    path.set_extension("mid");
+                }
+                match std::fs::write(&path, data) {
+                    Ok(()) => self
+                        .shell
+                        .notify(format!("Exported {}", path.display()), false),
+                    Err(e) => self
+                        .shell
+                        .notify(format!("Could not export MIDI: {e}"), true),
+                }
+            }
         }
     }
 

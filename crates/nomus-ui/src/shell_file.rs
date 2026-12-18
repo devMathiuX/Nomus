@@ -21,7 +21,7 @@ const SAVE_AS: KeyboardShortcut =
 const NOTICE_SECONDS: f64 = 4.0;
 
 /// A file operation the application should perform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileRequest {
     /// Start a new project (the app may confirm discarding changes).
     New,
@@ -33,6 +33,15 @@ pub enum FileRequest {
     SaveAs,
     /// Ask for a path and render the current pattern or song to an audio file.
     Export(super::export::ExportSettings),
+    /// Pick a MIDI file and pass its bytes to [`Shell::import_midi`].
+    ImportMidi,
+    /// Ask for a path and write this MIDI file there.
+    ExportMidi {
+        /// Suggested file name (without extension).
+        name: String,
+        /// The standard MIDI file.
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -147,7 +156,89 @@ impl Shell {
             item(ui, "Save as…", &SAVE_AS, FileRequest::SaveAs);
             ui.separator();
             self.export_menu_item(ui);
+            if ui.button("Export pattern as MIDI…").clicked() {
+                self.export_midi();
+                ui.close();
+            }
+            if ui.button("Import MIDI…").clicked() {
+                self.files.request = Some(FileRequest::ImportMidi);
+                ui.close();
+            }
         });
+    }
+
+    /// Asks the app to save the current pattern as a MIDI file.
+    pub(super) fn export_midi(&mut self) {
+        let Some(data) = nomus_project::midi::export_pattern(&self.project, self.pattern) else {
+            return;
+        };
+        let name = self
+            .project
+            .pattern(self.pattern)
+            .map_or_else(|| "pattern".to_owned(), |p| p.name.clone());
+        self.files.request = Some(FileRequest::ExportMidi { name, data });
+    }
+
+    /// Imports a MIDI file as a new pattern named `name`, with one synth channel per
+    /// track (and MIDI channel) that has notes. Selects the new pattern.
+    pub fn import_midi(&mut self, name: &str, data: &[u8]) {
+        use nomus_core::{
+            Channel, ChannelId, Command, Instrument, MAX_STEPS, Pattern, PatternId, SynthParams,
+            TICKS_PER_STEP,
+        };
+        let midi = match nomus_project::midi::import(data) {
+            Ok(m) => m,
+            Err(e) => {
+                self.notify(format!("Could not import {name}: {e}"), true);
+                return;
+            }
+        };
+        if midi.tracks.is_empty() {
+            self.notify(format!("{name} has no notes"), true);
+            return;
+        }
+        self.commit_take();
+        let length = midi.length_steps().min(u32::from(MAX_STEPS));
+        let max_tick = length * TICKS_PER_STEP;
+        let pattern_id = PatternId(self.project.next_id);
+        let mut pattern = Pattern::new(pattern_id, name);
+        pattern.length = length as u16;
+        self.edit(Command::AddPattern {
+            index: self.project.patterns.len(),
+            pattern,
+        });
+        let mut added = 0;
+        for track in midi.tracks {
+            let notes: Vec<_> = track
+                .notes
+                .into_iter()
+                .filter(|n| n.start < max_tick)
+                .collect();
+            if notes.is_empty() {
+                continue;
+            }
+            let channel = Channel::new(
+                ChannelId(self.project.next_id),
+                track.name,
+                Instrument::Synth(SynthParams::default()),
+            );
+            self.edit(Command::AddChannel {
+                index: self.project.channels.len(),
+                channel,
+                rows: Vec::new(),
+                notes: vec![(pattern_id, notes)],
+            });
+            added += 1;
+        }
+        self.pattern = pattern_id;
+        let tempo = midi
+            .bpm
+            .map(|b| format!(" (file tempo {b:.0} BPM)"))
+            .unwrap_or_default();
+        self.notify(
+            format!("Imported {name}: {added} channel(s) in a new pattern{tempo}"),
+            false,
+        );
     }
 
     /// Crash-recovery offer and transient status messages, drawn as a bottom strip.
@@ -209,5 +300,47 @@ impl Shell {
             Some(false) => self.files.recovery = None,
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn midi_round_trips_through_a_new_pattern() {
+        let ctx = egui::Context::default();
+        let mut project = Project::with_default_kit();
+        let pat = project.patterns[0].id;
+        let kick = project.channels[0].id;
+        nomus_core::Command::toggle_step(&project, pat, kick, 2)
+            .unwrap()
+            .apply(&mut project)
+            .unwrap();
+        let mut shell = Shell::new(&ctx, project, None);
+        shell.export_midi();
+        let Some(FileRequest::ExportMidi { name, data }) = shell.files.request.take() else {
+            panic!("no export request");
+        };
+        assert_eq!(name, "Pattern 1");
+        let channels = shell.project.channels.len();
+        shell.import_midi("beat", &data);
+        let new = shell.project.patterns.last().unwrap();
+        assert_eq!((new.name.as_str(), new.length), ("beat", 16));
+        assert_eq!(shell.pattern, new.id);
+        assert_eq!(shell.project.channels.len(), channels + 1);
+        let added = shell.project.channels.last().unwrap();
+        assert_eq!(added.name, "Kick");
+        let notes = &new
+            .notes
+            .iter()
+            .find(|r| r.channel == added.id)
+            .unwrap()
+            .notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].start, 2 * nomus_core::TICKS_PER_STEP);
+
+        shell.import_midi("junk", b"not midi");
+        assert_eq!(shell.project.patterns.len(), 2, "nothing added on errors");
     }
 }
