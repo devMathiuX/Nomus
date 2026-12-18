@@ -54,6 +54,11 @@ impl Session {
         (session, recovered)
     }
 
+    /// The per-user data folder, if there is one.
+    pub fn data_dir(&self) -> Option<&std::path::Path> {
+        self.dir.as_deref()
+    }
+
     /// Folder for audio takes of projects that have not been saved yet.
     pub fn recordings_dir(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("recordings"))

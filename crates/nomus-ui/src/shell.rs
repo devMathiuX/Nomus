@@ -228,6 +228,8 @@ pub struct Shell {
     pattern: PatternId,
     browser_open: bool,
     about_open: bool,
+    /// The user asked to check for updates (from the About window).
+    update_check_requested: bool,
     reduce_motion: bool,
     metronome: bool,
     /// Transport plays the Playlist (song) instead of the current pattern.
@@ -284,6 +286,7 @@ impl Shell {
             pattern,
             browser_open: true,
             about_open: false,
+            update_check_requested: false,
             reduce_motion: false,
             metronome: false,
             song_mode: false,
@@ -308,6 +311,11 @@ impl Shell {
             record: record::RecordState::default(),
             plugins: plugins::PluginState::default(),
         }
+    }
+
+    /// Whether the user asked to check for updates since the last call.
+    pub fn take_update_check_request(&mut self) -> bool {
+        std::mem::take(&mut self.update_check_requested)
     }
 
     /// Reports the audio callback load (fraction of the real-time budget).
@@ -953,6 +961,10 @@ impl Shell {
                         .font(FontId::monospace(12.0)),
                 );
                 ui.label("GPL-3.0-or-later. Fonts: Space Grotesk, JetBrains Mono (SIL OFL 1.1).");
+                ui.add_space(6.0);
+                if ui.button("Check for updates").clicked() {
+                    self.update_check_requested = true;
+                }
             });
         self.about_open = open;
     }
