@@ -28,6 +28,8 @@ pub(super) enum Action {
     Save,
     SaveAs,
     Export,
+    ExportMidi,
+    ImportMidi,
     ScanPlugins,
     ToggleTheme,
     ToggleReduceMotion,
@@ -54,6 +56,8 @@ const ACTIONS: &[(&str, &str, Action)] = &[
     ("Save project", "Ctrl+S", Action::Save),
     ("Save project as…", "Ctrl+Shift+S", Action::SaveAs),
     ("Export audio…", "Ctrl+R", Action::Export),
+    ("Export pattern as MIDI…", "", Action::ExportMidi),
+    ("Import MIDI…", "", Action::ImportMidi),
     ("Scan for plugins", "", Action::ScanPlugins),
     ("Toggle light/dark theme", "", Action::ToggleTheme),
     ("Reduce motion on/off", "", Action::ToggleReduceMotion),
@@ -234,6 +238,8 @@ impl Shell {
             Action::Save => self.files.request = Some(FileRequest::Save),
             Action::SaveAs => self.files.request = Some(FileRequest::SaveAs),
             Action::Export => self.open_export(),
+            Action::ExportMidi => self.export_midi(),
+            Action::ImportMidi => self.files.request = Some(FileRequest::ImportMidi),
             Action::ScanPlugins => {
                 self.scan_plugins();
                 self.plugins.showing = true;

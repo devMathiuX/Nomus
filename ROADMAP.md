@@ -44,7 +44,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [ ] Pattern variations
 - [ ] Command palette (`Ctrl/Cmd+K`), customizable shortcuts — palette done
 - [ ] Light theme polish
-- [ ] MIDI file import/export
+- [x] MIDI file import/export
 
 ## Later
 

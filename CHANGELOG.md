@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 
 - Command palette (`Ctrl/Cmd+K`): type part of a command's name (transport, views,
   file, export, plugins, theme, updates) and press Enter. Shows each command's shortcut.
+- MIDI files: File > Export pattern as MIDI (type 1, one track per channel; steps
+  become C4 notes) and File > Import MIDI (each track with notes becomes a synth
+  channel in a new pattern).
 
 ## [0.2.0] - 2026-12-18 "Open Door"
 

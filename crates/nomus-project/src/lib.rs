@@ -7,6 +7,8 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+pub mod midi;
+
 use nomus_core::Project;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

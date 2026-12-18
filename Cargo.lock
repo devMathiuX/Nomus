@@ -2714,6 +2714,7 @@ dependencies = [
  "egui",
  "nomus-core",
  "nomus-engine",
+ "nomus-project",
  "tracing",
 ]
 

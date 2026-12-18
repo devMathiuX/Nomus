@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 nomus-core.workspace = true
 nomus-engine.workspace = true
+nomus-project.workspace = true
 egui.workspace = true
 tracing.workspace = true
 
