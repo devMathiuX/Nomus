@@ -3,8 +3,8 @@
 use nomus_core::{Command, Project};
 use nomus_engine::RenderPlan;
 use nomus_io::{
-    BitDepth, Container, ExportError, ExportJob, export, export_wav, load_sample, write_flac,
-    write_wav,
+    BitDepth, Container, ExportError, ExportJob, export, export_stems, export_wav, load_sample,
+    write_flac, write_wav,
 };
 
 fn temp(name: &str) -> std::path::PathBuf {
@@ -140,4 +140,55 @@ fn flac_rejects_float_samples() {
     };
     assert!(export(&path, &job).is_err());
     assert!(!path.exists());
+}
+
+#[test]
+fn stems_write_one_file_per_used_track() {
+    let mut p = Project::with_default_kit();
+    let pat = p.patterns[0].id;
+    let kick = p.channels[0].id;
+    Command::toggle_step(&p, pat, kick, 0)
+        .unwrap()
+        .apply(&mut p)
+        .unwrap();
+    Command::SetChannelInsert {
+        channel: kick,
+        insert: 2,
+    }
+    .apply(&mut p)
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!("nomus-stems-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let job = ExportJob {
+        plan: RenderPlan::compile(&p, pat),
+        sample_rate: 48_000,
+        loops: 1,
+        tail_seconds: 0.5,
+        depth: BitDepth::Int24,
+        container: Container::Wav,
+    };
+    let names = |t: u8| {
+        if t == 0 {
+            "Master".to_owned()
+        } else {
+            format!("Insert/{t}")
+        }
+    };
+    let files = export_stems(&dir, "My song", &job, names).unwrap();
+    let names: Vec<_> = files
+        .iter()
+        .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    // Snare and hat stay on the master; the kick goes to insert 2.
+    assert_eq!(
+        names,
+        ["My song - 00 Master.wav", "My song - 02 Insert_2.wav"]
+    );
+    for f in &files {
+        assert_eq!(
+            hound::WavReader::open(f).unwrap().spec().bits_per_sample,
+            24
+        );
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

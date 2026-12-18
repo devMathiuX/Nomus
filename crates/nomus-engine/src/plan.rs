@@ -223,6 +223,41 @@ pub fn synth_settings(p: &SynthParams) -> SynthSettings {
 }
 
 impl RenderPlan {
+    /// Mixer tracks that receive at least one audible channel, ascending. `0` stands for
+    /// channels routed straight to the master. Inserts that are muted (or silenced by a
+    /// solo elsewhere) are left out.
+    pub fn stem_tracks(&self) -> Vec<u8> {
+        let mut used = [false; MIXER_TRACKS];
+        for ch in &self.channels {
+            let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
+            let track = &self.mixer.tracks[t];
+            let audible = t == 0 || track.gain_l != 0.0 || track.gain_r != 0.0;
+            if audible && (ch.gain_l != 0.0 || ch.gain_r != 0.0) {
+                used[t] = true;
+            }
+        }
+        (0..MIXER_TRACKS as u8)
+            .filter(|&t| used[usize::from(t)])
+            .collect()
+    }
+
+    /// A copy that plays only the channels routed to mixer track `track` (`0`: straight
+    /// to the master). Insert effects and faders still apply, and so do the master chain
+    /// and limiter, so stems sum to the mix unless the master bus compresses.
+    #[must_use]
+    pub fn stem(&self, track: u8) -> Self {
+        let mut plan = self.clone();
+        for ch in &mut plan.channels {
+            if ch.insert.min(MIXER_TRACKS as u8 - 1) != track {
+                ch.gain_l = 0.0;
+                ch.gain_r = 0.0;
+            }
+        }
+        plan
+    }
+}
+
+impl RenderPlan {
     /// Compiles `pattern` of `project` into a plan, with sampler channels silent.
     /// Unknown patterns give an empty plan.
     pub fn compile(project: &Project, pattern: PatternId) -> Self {

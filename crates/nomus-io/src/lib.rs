@@ -11,7 +11,8 @@ mod output;
 mod sample;
 
 pub use export::{
-    BitDepth, Container, ExportError, ExportJob, export, export_wav, write_flac, write_wav,
+    BitDepth, Container, ExportError, ExportJob, export, export_stems, export_wav, write_flac,
+    write_wav,
 };
 pub use midi::{MidiInputs, parse_midi};
 pub use output::{AudioOutput, OutputError};
