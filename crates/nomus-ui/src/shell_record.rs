@@ -44,6 +44,21 @@ pub enum RecordRequest {
     Stop,
 }
 
+/// The recording input picker's state.
+#[derive(Debug, Default)]
+pub(super) struct InputChoice {
+    /// Input devices the app reported.
+    names: Vec<String>,
+    /// The chosen input (`None` = system default).
+    chosen: Option<String>,
+    /// The user asked to list the inputs again.
+    refresh: bool,
+    /// The user picked another input (for the app to remember it).
+    changed: bool,
+    /// Whether inputs were requested at least once (listing is lazy: it can be slow).
+    listed: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct RecordState {
     /// Record arm.
@@ -51,6 +66,8 @@ pub(super) struct RecordState {
     /// Song step where the running audio take started.
     audio_start: Option<u32>,
     request: Option<RecordRequest>,
+    /// Recording input choice.
+    io: InputChoice,
     /// Keys held down: start tick and velocity.
     held: [Option<(u32, u8)>; 128],
     /// Last pattern-local tick seen, used to close notes still held when the take ends.
@@ -64,6 +81,7 @@ impl Default for RecordState {
             armed: false,
             audio_start: None,
             request: None,
+            io: InputChoice::default(),
             held: [None; 128],
             last_tick: 0,
             take: None,
@@ -232,6 +250,79 @@ impl Shell {
     fn stop_audio_take(&mut self) {
         if self.record.audio_start.is_some() {
             self.record.request = Some(RecordRequest::Stop);
+        }
+    }
+
+    /// Sets the input devices offered in the Mixer.
+    pub fn set_input_devices(&mut self, names: Vec<String>) {
+        self.record.io.names = names;
+    }
+
+    /// Chooses the recording input (`None` = system default), e.g. a saved choice.
+    pub fn set_input_device(&mut self, name: Option<String>) {
+        self.record.io.chosen = name;
+    }
+
+    /// The chosen recording input (`None` = system default).
+    pub fn input_device(&self) -> Option<&str> {
+        self.record.io.chosen.as_deref()
+    }
+
+    /// Whether the user picked another input since the last call (cleared by the call).
+    pub fn take_input_changed(&mut self) -> bool {
+        std::mem::take(&mut self.record.io.changed)
+    }
+
+    /// Whether the user asked to list the input devices again (cleared by the call).
+    pub fn take_input_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.record.io.refresh)
+    }
+
+    /// The recording input picker shown above the mixer strips.
+    pub(super) fn input_picker(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        if !self.record.io.listed {
+            self.record.io.listed = true;
+            self.record.io.refresh = true;
+        }
+        let before = self.record.io.chosen.clone();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("RECORD INPUT")
+                    .size(11.0)
+                    .color(p.text_muted),
+            );
+            let current = self.record.io.chosen.as_deref().unwrap_or("System default");
+            egui::ComboBox::from_id_salt("record-input")
+                .width(260.0)
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.record.io.chosen, None, "System default");
+                    for name in &self.record.io.names {
+                        ui.selectable_value(&mut self.record.io.chosen, Some(name.clone()), name);
+                    }
+                })
+                .response
+                .on_hover_text("Microphone or line input used when recording audio");
+            if ui
+                .small_button("Refresh")
+                .on_hover_text("List input devices again (after plugging one in)")
+                .clicked()
+            {
+                self.record.io.refresh = true;
+            }
+            if let Some(name) = &self.record.io.chosen
+                && !self.record.io.names.contains(name)
+            {
+                ui.label(
+                    egui::RichText::new("Not connected: the default input will be used")
+                        .color(p.state_warn)
+                        .size(11.0),
+                );
+            }
+        });
+        if self.record.io.chosen != before {
+            self.record.io.changed = true;
         }
     }
 

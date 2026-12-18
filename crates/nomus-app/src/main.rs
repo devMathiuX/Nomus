@@ -151,7 +151,10 @@ impl NomusApp {
                 let path = dir.join(format!("take-{stamp}.wav"));
                 let started = std::fs::create_dir_all(&dir)
                     .map_err(|e| e.to_string())
-                    .and_then(|()| Recording::start(&path).map_err(|e| e.to_string()));
+                    .and_then(|()| {
+                        Recording::start_on(&path, self.shell.input_device())
+                            .map_err(|e| e.to_string())
+                    });
                 match started {
                     Ok(rec) => self.recording = Some(rec),
                     Err(e) => {
@@ -309,6 +312,12 @@ impl eframe::App for NomusApp {
             self.relaunch_on_exit = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        if self.shell.take_input_refresh() {
+            self.shell.set_input_devices(Recording::input_names());
+        }
+        if self.shell.take_input_changed() {
+            self.session.save_input_device(self.shell.input_device());
+        }
         self.maybe_autosave(ui.ctx());
     }
 
@@ -406,6 +415,7 @@ fn main() -> Result<()> {
                 .map(MidiInputs::connect_all);
             let (session, recovered) = Session::open();
             let mut shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
+            shell.set_input_device(session.input_device());
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
             shell.set_plugin_backend(Box::new(plugins::ClapBackend::default()));
             if let Some(project) = recovered {

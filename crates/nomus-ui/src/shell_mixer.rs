@@ -178,6 +178,8 @@ impl Shell {
 
     /// The Mixer tab.
     pub(super) fn mixer(&mut self, ui: &mut Ui) {
+        self.input_picker(ui);
+        ui.add_space(6.0);
         egui::ScrollArea::horizontal()
             .id_salt("mixer")
             .auto_shrink([false, false])

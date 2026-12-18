@@ -39,6 +39,10 @@ All notable changes to this project are documented here. The format follows
   several files). Dropped on the Channel Rack they become sampler channels; anywhere
   else they go to the song end.
 
+- Recording input picker at the top of the Mixer: choose the microphone or line input
+  (or the system default). The choice is remembered; devices are listed when the Mixer
+  first opens and with Refresh.
+
 ### Changed
 
 - Channel name buttons in the rack have a fixed width; long names end with an ellipsis.

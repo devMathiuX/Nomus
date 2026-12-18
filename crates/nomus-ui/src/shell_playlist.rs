@@ -721,7 +721,11 @@ mod tests {
         assert!(clips.iter().all(|c| c.start == 16 && c.length == 8));
         let mut tracks: Vec<u16> = clips.iter().map(|c| c.track).collect();
         tracks.sort_unstable();
-        assert_eq!(tracks, vec![2, 3], "second file goes to the next free track");
+        assert_eq!(
+            tracks,
+            vec![2, 3],
+            "second file goes to the next free track"
+        );
         assert!(shell.song_mode);
         assert!(shell.history.undo(&mut shell.project));
         assert!(shell.project.playlist.clips.is_empty(), "one undo step");

@@ -145,12 +145,34 @@ impl Recording {
             .map(|d| d.to_string())
     }
 
+    /// Names of the available input devices (microphones, line inputs), for
+    /// [`Recording::start_on`].
+    pub fn input_names() -> Vec<String> {
+        cpal::default_host()
+            .input_devices()
+            .map(|devices| devices.map(|d| d.to_string()).collect())
+            .unwrap_or_default()
+    }
+
     /// Starts recording the default input device into `path` (created or replaced).
     /// Mono inputs are duplicated to both channels; inputs with more than two channels
     /// keep the first two.
     pub fn start(path: &Path) -> Result<Self, RecordError> {
+        Self::start_on(path, None)
+    }
+
+    /// Like [`Recording::start`], on the input named `device` (from
+    /// [`Recording::input_names`]); the default input when `None` or not found.
+    pub fn start_on(path: &Path, device: Option<&str>) -> Result<Self, RecordError> {
         let host = cpal::default_host();
-        let device = host.default_input_device().ok_or(RecordError::NoDevice)?;
+        let named =
+            device.and_then(|name| host.input_devices().ok()?.find(|d| d.to_string() == name));
+        if device.is_some() && named.is_none() {
+            tracing::warn!(device, "input device not found, using the default input");
+        }
+        let device = named
+            .or_else(|| host.default_input_device())
+            .ok_or(RecordError::NoDevice)?;
         let config = device
             .default_input_config()
             .map_err(|e| RecordError::Backend(e.to_string()))?
