@@ -276,9 +276,18 @@ fn validate(mut p: Project) -> Result<Project, ProjectError> {
         }
     }
     let pattern_ids: Vec<_> = p.patterns.iter().map(|x| x.id).collect();
-    p.playlist.clips.retain(|c| match &c.source {
+    let channel_ids: Vec<_> = p.channels.iter().map(|x| x.id).collect();
+    p.playlist.clips.retain_mut(|c| match &mut c.source {
         nomus_core::ClipSource::Pattern(id) => pattern_ids.contains(id),
         nomus_core::ClipSource::Audio { .. } => true,
+        nomus_core::ClipSource::Automation { target, points } => {
+            nomus_core::normalize_points(points);
+            match *target {
+                nomus_core::AutomationTarget::ChannelVolume(id)
+                | nomus_core::AutomationTarget::ChannelPan(id) => channel_ids.contains(&id),
+                nomus_core::AutomationTarget::MixerVolume(t) => t <= nomus_core::MIXER_INSERTS,
+            }
+        }
     });
     nomus_core::normalize_clips(&mut p.playlist.clips);
     if let Some((a, b)) = p.playlist.loop_region

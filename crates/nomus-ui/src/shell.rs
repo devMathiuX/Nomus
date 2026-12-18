@@ -51,6 +51,9 @@ mod record;
 #[path = "shell_plugins.rs"]
 mod plugins;
 
+#[path = "shell_automation.rs"]
+mod automation;
+
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
 pub use plugins::{ExportPlugins, PluginBackend, PluginListing};
@@ -72,6 +75,44 @@ fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> 
             "{name}\nSelect for MIDI and the Piano Roll, open instrument settings (click) · more \
          (right-click)"
         ))
+}
+
+/// What the channel context menu asked for.
+enum MenuAction {
+    Edit(Command),
+    PianoRoll,
+    Automate(nomus_core::AutomationTarget),
+}
+
+/// The channel name button's context menu.
+fn channel_menu(ui: &mut Ui, ch: &nomus_core::Channel) -> Option<MenuAction> {
+    let mut action = Shell::route_menu(ui, ch.insert, ch.id).map(MenuAction::Edit);
+    if ui.button("Open in Piano Roll").clicked() {
+        action = Some(MenuAction::PianoRoll);
+        ui.close();
+    }
+    ui.menu_button("Automate", |ui| {
+        if ui.button("Volume").clicked() {
+            action = Some(MenuAction::Automate(
+                nomus_core::AutomationTarget::ChannelVolume(ch.id),
+            ));
+            ui.close();
+        }
+        if ui.button("Pan").clicked() {
+            action = Some(MenuAction::Automate(
+                nomus_core::AutomationTarget::ChannelPan(ch.id),
+            ));
+            ui.close();
+        }
+    });
+    if ui.button("Delete channel").clicked() {
+        action = Some(MenuAction::Edit(Command::RemoveChannel {
+            channel: ch.id,
+            next_id: None,
+        }));
+        ui.close();
+    }
+    action
 }
 
 /// Routes a knob gesture: previews go straight to the model, commits go through history.
@@ -260,6 +301,7 @@ pub struct Shell {
     patterns: pattern::PatternState,
     record: record::RecordState,
     plugins: plugins::PluginState,
+    automation: automation::AutomationState,
 }
 
 /// Consumes a bare key press used as a shortcut, unless a text field (or another widget
@@ -310,6 +352,7 @@ impl Shell {
             patterns: pattern::PatternState::default(),
             record: record::RecordState::default(),
             plugins: plugins::PluginState::default(),
+            automation: automation::AutomationState::default(),
         }
     }
 
@@ -531,6 +574,7 @@ impl Shell {
         self.instrument_window(ui);
         self.export_window(ui);
         self.effect_window(ui);
+        self.automation_window(ui);
 
         self.sync_engine();
         self.sync_midi_target();
@@ -828,6 +872,7 @@ impl Shell {
         let mut auditions = Vec::new();
         let mut open_editor = None;
         let mut open_piano = None;
+        let mut automate = None;
         for (index, ch) in self.project.channels.iter().enumerate() {
             ui.horizontal(|ui| {
                 let audible = !ch.mute && (!any_solo || ch.solo);
@@ -872,21 +917,11 @@ impl Shell {
                 if r.clicked() {
                     open_editor = Some(ch.id);
                 }
-                r.context_menu(|ui| {
-                    if let Some(c) = Self::route_menu(ui, ch.insert, ch.id) {
-                        cmds.push(c);
-                    }
-                    if ui.button("Open in Piano Roll").clicked() {
-                        open_piano = Some(ch.id);
-                        ui.close();
-                    }
-                    if ui.button("Delete channel").clicked() {
-                        cmds.push(Command::RemoveChannel {
-                            channel: ch.id,
-                            next_id: None,
-                        });
-                        ui.close();
-                    }
+                r.context_menu(|ui| match channel_menu(ui, ch) {
+                    Some(MenuAction::Edit(c)) => cmds.push(c),
+                    Some(MenuAction::PianoRoll) => open_piano = Some(ch.id),
+                    Some(MenuAction::Automate(t)) => automate = Some(t),
+                    None => {}
                 });
                 ui.add_space(6.0);
                 let mut edits = RackEdits {
@@ -899,6 +934,9 @@ impl Shell {
         }
         if let Some(id) = open_piano {
             self.open_piano_roll(id);
+        }
+        if let Some(target) = automate {
+            self.add_automation_clip(target);
         }
         if let Some(id) = open_editor {
             self.select_channel(id);

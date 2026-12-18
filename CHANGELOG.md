@@ -28,6 +28,12 @@ All notable changes to this project are documented here. The format follows
 - Download page at https://devmathiux.github.io/Nomus/ (GitHub Pages, `site/`): offers
   the latest release's package for the visitor's system, in English and Spanish.
 
+- Automation clips: right-click a channel name, Automate, Volume or Pan to add a clip
+  to the Playlist. Double-click it to edit the curve (click adds a point, drag moves,
+  right-click deletes; one undo step per gesture). Song playback and exports follow the
+  curve, holding the last value after a clip; loops starting mid-curve start from the
+  value the song has there.
+
 ### Changed
 
 - Channel name buttons in the rack have a fixed width; long names end with an ellipsis.

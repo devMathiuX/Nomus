@@ -32,8 +32,8 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 ## v0.2 "Open Door"
 
-- [ ] CLAP hosting (scan, load, GUI, state, parameter automation) — scan and instruments done
-- [ ] Automation clips
+- [ ] CLAP hosting (scan, load, GUI, state, parameter automation) — scan, instruments, GUI (floating) and state done
+- [x] Automation clips
 - [x] Audio recording (default input; input selection and latency compensation later)
 - [x] FLAC export, stem export
 - [x] Flatpak manifest

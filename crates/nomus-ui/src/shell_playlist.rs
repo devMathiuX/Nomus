@@ -154,7 +154,7 @@ impl Shell {
             .iter()
             .map(|c| match &c.source {
                 ClipSource::Pattern(id) => self.project.pattern(*id).is_some(),
-                ClipSource::Audio { .. } => true,
+                ClipSource::Audio { .. } | ClipSource::Automation { .. } => true,
             })
             .collect();
         let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
@@ -389,6 +389,13 @@ impl Shell {
             });
             self.edit(Command::SetClips(out));
         }
+        if resp.double_clicked()
+            && let Some(q) = pointer
+            && let Some((i, _)) = hit(clips, visible, step_w, q)
+            && matches!(clips[i].source, ClipSource::Automation { .. })
+        {
+            self.edit_automation_clip(clips[i].track, clips[i].start);
+        }
         if resp.secondary_clicked()
             && let Some(q) = pointer
         {
@@ -434,6 +441,10 @@ impl Shell {
                         .map(|f| f.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                 ),
+                ClipSource::Automation { target, .. } => (
+                    p.text_muted,
+                    super::automation::target_name(&self.project, *target),
+                ),
             };
             painter.rect_filled(
                 r.translate(o),
@@ -446,6 +457,15 @@ impl Shell {
                 Stroke::new(1.0, color),
                 egui::StrokeKind::Inside,
             );
+            if let ClipSource::Automation { points, .. } = &c.source {
+                super::automation::paint_curve(
+                    &painter,
+                    r.translate(o).shrink2(vec2(1.0, 6.0)),
+                    c.length * nomus_core::TICKS_PER_STEP,
+                    points,
+                    p.accent_pulse,
+                );
+            }
             // Pattern repeats.
             if let ClipSource::Pattern(id) = &c.source
                 && let Some(pat) = self.project.pattern(*id)

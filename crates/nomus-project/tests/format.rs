@@ -193,3 +193,47 @@ fn plugin_channels_keep_their_state_as_base64() {
     let back = nomus_project::from_str(&text).unwrap();
     assert_eq!(back.channels, p.channels);
 }
+
+#[test]
+fn automation_clips_round_trip_and_are_cleaned_on_load() {
+    use nomus_core::{AutomationPoint, AutomationTarget, Clip, ClipSource};
+    let mut p = nomus_core::Project::with_default_kit();
+    let kick = p.channels[0].id;
+    let auto = |target, points: Vec<(u32, u16)>| Clip {
+        track: 1,
+        start: 0,
+        length: 16,
+        source: ClipSource::Automation {
+            target,
+            points: points
+                .into_iter()
+                .map(|(tick, value)| AutomationPoint { tick, value })
+                .collect(),
+        },
+    };
+    p.playlist.clips = vec![
+        auto(
+            AutomationTarget::ChannelVolume(kick),
+            vec![(48, 2000), (0, 10), (48, 300)],
+        ),
+        auto(
+            AutomationTarget::ChannelPan(nomus_core::ChannelId(9999)),
+            vec![(0, 1)],
+        ),
+    ];
+    let back = nomus_project::from_str(&nomus_project::to_string(&p).unwrap()).unwrap();
+    assert_eq!(
+        back.playlist.clips.len(),
+        1,
+        "clip of a missing channel dropped"
+    );
+    let ClipSource::Automation { points, .. } = &back.playlist.clips[0].source else {
+        panic!("not automation");
+    };
+    let got: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
+    assert_eq!(
+        got,
+        vec![(0, 10), (48, 300)],
+        "sorted, clamped, last per tick kept"
+    );
+}
