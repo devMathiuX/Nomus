@@ -13,14 +13,16 @@
 mod denormal;
 mod engine;
 mod plan;
+mod plugin;
 
 pub use denormal::DenormalGuard;
 pub use engine::{
-    Engine, EngineCommand, EngineEvent, EngineHandle, FxSync, Garbage, MidiEvent, STEP_KEY,
-    render_offline, render_offline_steps,
+    Engine, EngineCommand, EngineEvent, EngineHandle, FxSync, Garbage, MAX_PLUGINS, MidiEvent,
+    STEP_KEY, render_offline, render_offline_steps,
 };
 pub use nomus_dsp::SampleData;
 pub use plan::{
     MAX_CHANNELS, MAX_SONG_STEPS, MIXER_TRACKS, PlanChannel, PlanMixer, PlanNote, PlanTrack,
     PlanVoice, RenderPlan, effect_params,
 };
+pub use plugin::PluginVoice;

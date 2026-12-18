@@ -2,6 +2,7 @@
 //!
 //! The binary wires the core model, UI and (soon) audio engine together.
 
+mod plugins;
 mod session;
 mod update;
 mod updater;
@@ -396,6 +397,7 @@ fn main() -> Result<()> {
             let (session, recovered) = Session::open();
             let mut shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
+            shell.set_plugin_backend(Box::new(plugins::ClapBackend::default()));
             if let Some(project) = recovered {
                 shell.offer_recovery(project);
             } else if let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty()) {
