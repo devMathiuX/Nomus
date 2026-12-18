@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nomus: order from noise</title>
+  <meta name="description" content="Nomus is a fast, free, pattern-based music production app for Windows, macOS and Linux.">
+  <meta name="theme-color" content="#0E0F13">
+  <meta property="og:title" content="Nomus: order from noise">
+  <meta property="og:description" content="A fast, free, pattern-based music production app for Windows, macOS and Linux.">
+  <meta property="og:image" content="brand/screenshot.png">
+  <link rel="icon" href="brand/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="./"><img src="brand/logo-lockup.svg" alt="nomus" height="28"></a>
+    <nav>
+      <a href="#features" data-i18n="nav.features">Features</a>
+      <a href="#download" data-i18n="nav.download">Download</a>
+      <a href="https://github.com/devMathiuX/Nomus">GitHub</a>
+      <button class="lang" type="button" id="lang" aria-label="Español / English">ES</button>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="steps" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <h1 data-i18n="hero.title">Order from noise.</h1>
+      <p class="lede" data-i18n="hero.lede">A fast, focused beat-making and music production app. Step sequencer, piano roll, playlist and mixer in one small download that opens in under a second.</p>
+
+      <div class="cta">
+        <a class="button primary" id="primary-download" href="https://github.com/devMathiuX/Nomus/releases/latest">
+          <span id="primary-label" data-i18n="cta.generic">Download Nomus</span>
+        </a>
+        <p class="meta" id="primary-meta"><span id="primary-info"></span><span data-i18n="cta.free">Free and open source</span> · GPL-3.0</p>
+      </div>
+    </section>
+
+    <figure class="shot">
+      <img src="brand/screenshot.png" alt="The Nomus main window: Channel Rack with a kick, snare and hi-hat pattern" width="1280" height="760" loading="lazy">
+    </figure>
+
+    <section id="features" class="features">
+      <article>
+        <h2 data-i18n="f.rack.t">Channel Rack</h2>
+        <p data-i18n="f.rack.d">Program beats on a step grid with per-step velocity, swing, mute and solo.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.piano.t">Piano Roll</h2>
+        <p data-i18n="f.piano.d">Draw, move and quantize notes, with a velocity lane and snapping.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.playlist.t">Playlist</h2>
+        <p data-i18n="f.playlist.d">Arrange patterns and audio clips into a song, and record straight into it.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.mixer.t">Mixer</h2>
+        <p data-i18n="f.mixer.d">Inserts with EQ, compressor, delay, reverb and a master limiter.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.light.t">Light and fast</h2>
+        <p data-i18n="f.light.d">A single native binary written in Rust. Idles near 0% CPU.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.update.t">Updates itself</h2>
+        <p data-i18n="f.update.d">Nomus tells you when a new version is out and installs it for you.</p>
+      </article>
+    </section>
+
+    <section id="download" class="download">
+      <h2 data-i18n="dl.title">Download</h2>
+      <p class="muted"><span data-i18n="dl.latest">Latest version:</span> <strong id="version">…</strong> <span id="date"></span></p>
+      <div class="platforms">
+        <div class="platform" data-os="windows">
+          <h3>Windows</h3>
+          <p class="muted" data-i18n="dl.win">Windows 10 or later, 64-bit. Unzip and run nomus.exe.</p>
+          <a class="button" data-asset="-windows-x86_64.zip" href="https://github.com/devMathiuX/Nomus/releases/latest">.zip</a>
+        </div>
+        <div class="platform" data-os="macos">
+          <h3>macOS</h3>
+          <p class="muted" data-i18n="dl.mac">Apple silicon and Intel. Open the disk image and drag Nomus to Applications.</p>
+          <a class="button" data-asset="-macos-universal.dmg" href="https://github.com/devMathiuX/Nomus/releases/latest">.dmg</a>
+        </div>
+        <div class="platform" data-os="linux">
+          <h3>Linux</h3>
+          <p class="muted" data-i18n="dl.linux">x86_64. The AppImage runs on most distributions and updates itself.</p>
+          <a class="button" data-asset="-x86_64.AppImage" href="https://github.com/devMathiuX/Nomus/releases/latest">AppImage</a>
+          <a class="button ghost" data-asset="-linux-x86_64.tar.gz" href="https://github.com/devMathiuX/Nomus/releases/latest">.tar.gz</a>
+        </div>
+      </div>
+      <p class="small muted">
+        <span data-i18n="dl.notes">Unsigned builds: on macOS, right-click Nomus and choose Open the first time; on Windows, choose More info, then Run anyway.</span>
+        <a href="https://github.com/devMathiuX/Nomus/releases" data-i18n="dl.all">All releases and checksums</a>
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <img src="brand/logo-mark.svg" alt="" width="20" height="20">
+    <span data-i18n="foot">Nomus is free software under the GNU GPL v3.0 or later.</span>
+    <a href="https://github.com/devMathiuX/Nomus" data-i18n="foot.src">Source code</a>
+  </footer>
+</body>
+</html>

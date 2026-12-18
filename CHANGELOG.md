@@ -16,6 +16,13 @@ All notable changes to this project are documented here. The format follows
   clip where playback started, on the first free track. One undo step.
 - `nomus-plugins`: CLAP bundle discovery (standard paths and `CLAP_PATH`) and plugin
   listing through clack-host (groundwork for CLAP hosting).
+- In-app updates: once a day Nomus checks GitHub for a newer release and offers it in a
+  pop-up (update now, later, skip this version). The package for the current install
+  (Windows zip, Linux AppImage or tar.gz, macOS dmg) is downloaded, verified against the
+  release's SHA-256 list and put in place; "Restart now" opens the new version. Also
+  under About > Check for updates. `NOMUS_NO_UPDATE_CHECK=1` turns the daily check off.
+- Download page at https://devmathiux.github.io/Nomus/ (GitHub Pages, `site/`): offers
+  the latest release's package for the visitor's system, in English and Spanish.
 
 ## [0.1.0] - 2026-12-17 "First Beat"
 

@@ -1,0 +1,46 @@
+name: Website
+
+# Publishes the download page in `site/` to GitHub Pages. The page asks the GitHub API
+# for the latest release in the browser, so it does not need rebuilding for a release.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "assets/brand/**", "docs/images/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble the site
+        run: |
+          set -euo pipefail
+          mkdir -p _site/brand/fonts
+          cp site/* _site/
+          cp assets/brand/*.svg _site/brand/
+          cp assets/brand/fonts/*.ttf assets/brand/fonts/OFL-*.txt _site/brand/fonts/
+          cp docs/images/screenshot.png _site/brand/screenshot.png
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

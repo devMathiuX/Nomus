@@ -30,8 +30,11 @@ The name comes from Greek *nómos*: "law, order", and also "melody, musical mode
 
 ## Install
 
-Pre-built packages (`.msi`/`.zip`, `.dmg`, `.AppImage`/`.tar.gz`) will be attached to
-[GitHub releases](https://github.com/devMathiuX/Nomus/releases) from v0.1.
+Download the latest version for your system from
+**[devmathiux.github.io/Nomus](https://devmathiux.github.io/Nomus/)**, or pick a package
+(`.zip`, `.dmg`, `.AppImage`/`.tar.gz`) from
+[GitHub releases](https://github.com/devMathiuX/Nomus/releases). Nomus checks for new
+versions once a day and can install them itself (About > Check for updates).
 
 ## Build from source
 
