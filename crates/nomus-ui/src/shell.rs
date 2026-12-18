@@ -48,24 +48,30 @@ mod pattern;
 #[path = "shell_record.rs"]
 mod record;
 
+#[path = "shell_plugins.rs"]
+mod plugins;
+
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
+pub use plugins::{PluginBackend, PluginListing};
 pub use record::RecordRequest;
 
 /// The channel name button in the rack; the selected channel gets an accent outline.
+/// Fixed width (long names are cut with an ellipsis) so step grids line up.
 fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> egui::Response {
     let button = egui::Button::new(RichText::new(name).color(p.text_primary))
-        .min_size(vec2(96.0, 24.0))
+        .truncate()
         .fill(p.bg_raised)
         .stroke(if selected {
             egui::Stroke::new(1.0, p.accent_pulse)
         } else {
             egui::Stroke::NONE
         });
-    ui.add(button).on_hover_text(
-        "Select for MIDI and the Piano Roll, open instrument settings (click) · more \
-         (right-click)",
-    )
+    ui.add_sized(vec2(104.0, 24.0), button)
+        .on_hover_text(format!(
+            "{name}\nSelect for MIDI and the Piano Roll, open instrument settings (click) · more \
+         (right-click)"
+        ))
 }
 
 /// Routes a knob gesture: previews go straight to the model, commits go through history.
@@ -251,6 +257,7 @@ pub struct Shell {
     fx_editing: Option<(u8, usize)>,
     patterns: pattern::PatternState,
     record: record::RecordState,
+    plugins: plugins::PluginState,
 }
 
 /// Consumes a bare key press used as a shortcut, unless a text field (or another widget
@@ -299,6 +306,7 @@ impl Shell {
             fx_editing: None,
             patterns: pattern::PatternState::default(),
             record: record::RecordState::default(),
+            plugins: plugins::PluginState::default(),
         }
     }
 
@@ -323,6 +331,7 @@ impl Shell {
         {
             return;
         }
+        self.sync_plugins();
         let plan = self.current_plan();
         if let Some(sr) = self.engine.as_ref().map(EngineHandle::sample_rate) {
             // Effect units are created here (UI thread) and must arrive before the plan.
@@ -371,6 +380,7 @@ impl Shell {
         if !live.is_empty() {
             self.record_midi(&live);
         }
+        self.retire_plugins();
         for (m, p) in self.track_meters.iter_mut().zip(tracks) {
             m[0] = p[0].max(m[0] * 0.8);
             m[1] = p[1].max(m[1] * 0.8);
@@ -723,9 +733,20 @@ impl Shell {
 
     fn browser(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        ui.label(RichText::new("BROWSER").size(11.0).color(p.text_muted));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("BROWSER").size(11.0).color(p.text_muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let showing = &mut self.plugins.showing;
+                ui.selectable_value(showing, true, "Plugins");
+                ui.selectable_value(showing, false, "Samples");
+            });
+        });
         ui.add_space(4.0);
-        self.sample_browser(ui);
+        if self.plugins.showing {
+            self.plugin_browser(ui);
+        } else {
+            self.sample_browser(ui);
+        }
         ui.add_space(12.0);
         ui.checkbox(&mut self.reduce_motion, "Reduce motion");
         let mut light = !self.palette.dark;

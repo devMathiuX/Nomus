@@ -1,14 +1,14 @@
 //! CLAP plugin hosting for Nomus.
 //!
 //! It finds CLAP bundles in the standard locations, lists the plugins they contain, and
-//! runs plugin instances ([`HostedPlugin`], [`ClapProcessor`]). Loading a bundle runs its code in-process; a crashing plugin can take
-//! the app down, so scanning happens on demand (not at start-up) and results are meant
-//! to be cached by the caller.
+//! runs plugin instances ([`HostedPlugin`], [`ClapProcessor`]). Loading a bundle runs its
+//! code in-process; a crashing plugin can take the app down, so scanning happens on
+//! demand (not at start-up) and results are meant to be cached by the caller.
 
 use std::ffi::{CStr, CString, OsStr};
 use std::path::{Path, PathBuf};
 
-use clack_host::entry::PluginEntry;
+pub use clack_host::entry::PluginEntry;
 use thiserror::Error;
 
 mod host;
@@ -136,11 +136,21 @@ pub fn find_bundles(dirs: &[PathBuf]) -> Vec<PathBuf> {
 /// the file to be a well-behaved CLAP plugin.
 pub unsafe fn scan_bundle(path: &Path) -> Result<Vec<PluginInfo>, ScanError> {
     // SAFETY: forwarded to the caller.
-    let entry = unsafe { PluginEntry::load(path) }.map_err(|e| ScanError::Load {
+    let entry = unsafe { load_bundle(path) }?;
+    Ok(describe(&entry, path))
+}
+
+/// Loads the bundle at `path` (for [`describe`] or [`HostedPlugin::new`]).
+///
+/// # Safety
+///
+/// Same as [`scan_bundle`]: this runs the bundle's initialization code.
+pub unsafe fn load_bundle(path: &Path) -> Result<PluginEntry, ScanError> {
+    // SAFETY: forwarded to the caller.
+    unsafe { PluginEntry::load(path) }.map_err(|e| ScanError::Load {
         path: path.to_path_buf(),
         message: e.to_string(),
-    })?;
-    Ok(describe(&entry, path))
+    })
 }
 
 /// Lists the plugins a loaded entry exposes.

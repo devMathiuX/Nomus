@@ -17,6 +17,7 @@ path = "src/main.rs"
 nomus-core.workspace = true
 nomus-ui.workspace = true
 nomus-io.workspace = true
+nomus-plugins.workspace = true
 nomus-project.workspace = true
 rfd.workspace = true
 directories.workspace = true

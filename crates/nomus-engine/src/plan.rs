@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use nomus_core::{
-    Effect, FX_SLOTS, Instrument, MIXER_INSERTS, PatternId, Project, SynthParams, TICKS_PER_STEP,
-    Waveform,
+    ChannelId, Effect, FX_SLOTS, Instrument, MIXER_INSERTS, PatternId, Project, SynthParams,
+    TICKS_PER_STEP, Waveform,
 };
 use nomus_dsp::{DrumKind, EffectParams, OscSettings, SampleData, SynthSettings, Wave};
 
@@ -132,6 +132,9 @@ pub enum PlanVoice {
     Synth(SynthSettings),
     /// Built-in one-shot sampler; `None` while the file is missing or failed to load.
     Sampler(Option<Arc<SampleData>>),
+    /// An external plugin instrument, rendered by the plugin voice the UI installed for
+    /// this channel with `EngineCommand::SetPlugin` (silent until one is installed).
+    Plugin(ChannelId),
     /// Produces no sound.
     Silent,
 }
@@ -341,6 +344,7 @@ fn channel_base(
         Instrument::Drum(nomus_core::DrumVoice::Hat) => PlanVoice::Drum(DrumKind::Hat),
         Instrument::Synth(p) => PlanVoice::Synth(synth_settings(p)),
         Instrument::Sampler { path } => PlanVoice::Sampler(samples(path)),
+        Instrument::Plugin { .. } => PlanVoice::Plugin(ch.id),
     };
     let gain = if project.is_audible(ch) {
         ch.volume

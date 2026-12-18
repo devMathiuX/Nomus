@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use nomus_core::FX_SLOTS;
+use nomus_core::{ChannelId, FX_SLOTS};
 use nomus_dsp::{Click, DrumVoice, EffectParams, EffectUnit, SampleData, SamplerVoice, Synth};
+use nomus_plugins::MAX_BLOCK;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
 use crate::plan::{MAX_CHANNELS, MIXER_TRACKS, PlanVoice, RenderPlan};
+use crate::plugin::PluginVoice;
 
 /// Messages from the UI thread to the audio thread.
 #[derive(Debug)]
@@ -50,6 +52,16 @@ pub enum EngineCommand {
         /// The new unit, or `None` to empty the slot.
         unit: Option<Box<EffectUnit>>,
     },
+    /// Install (or remove, with `None`) the plugin voice that renders a channel whose
+    /// plan voice is [`PlanVoice::Plugin`]. The replaced voice comes back as
+    /// [`Garbage::Plugin`]. At most [`MAX_PLUGINS`] voices are installed at once; extra
+    /// ones are sent straight back.
+    SetPlugin {
+        /// Channel the voice belongs to.
+        channel: ChannelId,
+        /// The voice (with an activated processor), or `None`.
+        voice: Option<Box<PluginVoice>>,
+    },
 }
 
 /// A MIDI message for the engine, already parsed (see `nomus-io`).
@@ -78,6 +90,9 @@ pub enum Garbage {
     Plan(Box<RenderPlan>),
     /// A replaced effect instance.
     Effect(Box<EffectUnit>),
+    /// A replaced or rejected plugin voice: deactivate its processor on the main thread
+    /// (see [`PluginVoice::into_processor`]).
+    Plugin(Box<PluginVoice>),
 }
 
 /// Messages from the audio thread to the UI thread, sent once per block.
@@ -117,6 +132,54 @@ const MIDI_CAPACITY: usize = 512;
 const EVENT_CAPACITY: usize = 1024;
 const GARBAGE_CAPACITY: usize = 64;
 const MASTER_GAIN: f32 = 0.7;
+/// Most plugin voices installed at once.
+pub const MAX_PLUGINS: usize = 64;
+/// Most note triggers scheduled in one block (more are dropped).
+const MAX_TRIGGERS: usize = 8192;
+/// [`Trigger::channel`] value of a metronome click (`key` = 1 for an accent).
+const CLICK_CHANNEL: u16 = u16::MAX;
+
+/// A note the scheduler starts at a frame of the current block.
+#[derive(Debug, Clone, Copy)]
+struct Trigger {
+    frame: u32,
+    channel: u16,
+    key: u8,
+    velocity: f32,
+    gate: u32,
+}
+
+/// The installed plugin voice of plan channel `channel`, if it has one.
+fn plugin_of<'a>(
+    plugins: &'a mut [(ChannelId, Box<PluginVoice>)],
+    plan: &RenderPlan,
+    channel: usize,
+) -> Option<&'a mut PluginVoice> {
+    let PlanVoice::Plugin(id) = plan.channels.get(channel)?.voice else {
+        return None;
+    };
+    plugins
+        .iter_mut()
+        .find(|(c, _)| *c == id)
+        .map(|(_, v)| &mut **v)
+}
+
+/// Starts a note now: on the channel's plugin voice if it has one, otherwise as a
+/// trigger for the built-in voice at `frame`.
+fn schedule(
+    plugins: &mut [(ChannelId, Box<PluginVoice>)],
+    triggers: &mut Vec<Trigger>,
+    plan: &RenderPlan,
+    t: Trigger,
+) {
+    if let PlanVoice::Plugin(_) = plan.channels[usize::from(t.channel)].voice {
+        if let Some(p) = plugin_of(plugins, plan, usize::from(t.channel)) {
+            p.trigger(t.frame, t.key, t.velocity, t.gate);
+        }
+    } else if triggers.len() < triggers.capacity() {
+        triggers.push(t);
+    }
+}
 
 /// A preallocated voice slot.
 ///
@@ -202,7 +265,7 @@ impl Voice {
             (_, PlanVoice::Sampler(sample)) => {
                 *self = Self::Sampler(SamplerVoice::new(sample.clone()));
             }
-            (_, PlanVoice::Silent) => *self = Self::Silent,
+            (_, PlanVoice::Silent | PlanVoice::Plugin(_)) => *self = Self::Silent,
         }
     }
 }
@@ -245,6 +308,10 @@ pub struct Engine {
     fx: Vec<[Option<Box<EffectUnit>>; FX_SLOTS]>,
     /// Master limiter (always on, last in the chain).
     limiter: EffectUnit,
+    /// Installed plugin voices by channel (capacity [`MAX_PLUGINS`], never grows).
+    plugins: Vec<(ChannelId, Box<PluginVoice>)>,
+    /// Built-in voice triggers of the current block, in frame order.
+    triggers: Vec<Trigger>,
 }
 
 /// The UI-side end of the engine queues.
@@ -255,6 +322,8 @@ pub struct EngineHandle {
     garbage: Consumer<Garbage>,
     sample_rate: f32,
     midi: Option<Producer<MidiEvent>>,
+    /// Plugin voices the engine gave back, waiting for [`EngineHandle::take_retired_plugins`].
+    retired_plugins: Vec<PluginVoice>,
 }
 
 impl EngineHandle {
@@ -285,11 +354,22 @@ impl EngineHandle {
         self.sample_rate
     }
 
-    /// Frees plans and effects the audio thread has retired.
+    /// Frees plans and effects the audio thread has retired. Plugin voices are kept for
+    /// [`EngineHandle::take_retired_plugins`] so their processors can be deactivated.
     pub fn collect_garbage(&mut self) {
         while let Ok(old) = self.garbage.pop() {
-            drop(old);
+            match old {
+                Garbage::Plugin(voice) => self.retired_plugins.push(*voice),
+                other => drop(other),
+            }
         }
+    }
+
+    /// Plugin voices the engine no longer uses (replaced, removed or rejected). Hand each
+    /// processor back to its `HostedPlugin` to deactivate it.
+    pub fn take_retired_plugins(&mut self) -> Vec<PluginVoice> {
+        self.collect_garbage();
+        std::mem::take(&mut self.retired_plugins)
     }
 }
 
@@ -369,6 +449,8 @@ impl Engine {
                 .map(|_| std::array::from_fn(|_| None))
                 .collect(),
             limiter: EffectUnit::new(EffectParams::Limiter { ceiling_db: -0.3 }, sample_rate),
+            plugins: Vec::with_capacity(MAX_PLUGINS),
+            triggers: Vec::with_capacity(MAX_TRIGGERS),
         };
         (
             engine,
@@ -378,12 +460,23 @@ impl Engine {
                 garbage: gb_rx,
                 sample_rate,
                 midi: Some(midi_tx),
+                retired_plugins: Vec::new(),
             },
         )
     }
 
     fn release_held(&mut self) {
-        if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
+        if let Some(p) = self
+            .midi_target
+            .and_then(|t| plugin_of(&mut self.plugins, &self.plan, t))
+        {
+            for (key, held) in self.held.iter_mut().enumerate() {
+                if *held {
+                    p.release(0, key as u8);
+                    *held = false;
+                }
+            }
+        } else if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
             for (key, held) in self.held.iter_mut().enumerate() {
                 if *held {
                     v.release(key as u8);
@@ -409,15 +502,29 @@ impl Engine {
                 MidiEvent::NoteOn { key, velocity } => {
                     let key = key.min(127);
                     let velocity = velocity.clamp(1, 127);
-                    if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
-                        v.hold(key, f32::from(velocity) / 127.0);
+                    let vel = f32::from(velocity) / 127.0;
+                    if let Some(p) = self
+                        .midi_target
+                        .and_then(|t| plugin_of(&mut self.plugins, &self.plan, t))
+                    {
+                        p.hold(0, key, vel);
+                        self.held[usize::from(key)] = true;
+                        self.push_midi_note(key, velocity);
+                    } else if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
+                        v.hold(key, vel);
                         self.held[usize::from(key)] = true;
                         self.push_midi_note(key, velocity);
                     }
                 }
                 MidiEvent::NoteOff { key } => {
                     let key = key.min(127);
-                    if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
+                    if let Some(p) = self
+                        .midi_target
+                        .and_then(|t| plugin_of(&mut self.plugins, &self.plan, t))
+                    {
+                        p.release(0, key);
+                        self.push_midi_note(key, 0);
+                    } else if let Some(v) = self.midi_target.and_then(|t| self.voices.get_mut(t)) {
                         v.release(key);
                         self.push_midi_note(key, 0);
                     }
@@ -494,7 +601,9 @@ impl Engine {
                     key,
                     velocity,
                 } => {
-                    if let Some(v) = self.voices.get_mut(channel) {
+                    if let Some(p) = plugin_of(&mut self.plugins, &self.plan, channel) {
+                        p.trigger(0, key, velocity, self.samples_per_step);
+                    } else if let Some(v) = self.voices.get_mut(channel) {
                         v.trigger(key, velocity, self.samples_per_step);
                     }
                 }
@@ -521,6 +630,26 @@ impl Engine {
                     }
                     self.apply_mixer_params();
                 }
+                EngineCommand::SetPlugin { channel, voice } => {
+                    let old = self
+                        .plugins
+                        .iter()
+                        .position(|(c, _)| *c == channel)
+                        .map(|i| self.plugins.swap_remove(i).1);
+                    let rejected = match voice {
+                        Some(v) if self.plugins.len() < self.plugins.capacity() => {
+                            self.plugins.push((channel, v));
+                            None
+                        }
+                        other => other,
+                    };
+                    for g in old.into_iter().chain(rejected) {
+                        if let Err(rtrb::PushError::Full(g)) = self.garbage.push(Garbage::Plugin(g))
+                        {
+                            std::mem::forget(g);
+                        }
+                    }
+                }
                 EngineCommand::Preview(sample) => {
                     let play = sample.is_some();
                     self.preview.stop();
@@ -533,7 +662,7 @@ impl Engine {
         }
     }
 
-    fn trigger_step(&mut self, step: u64) {
+    fn trigger_step(&mut self, step: u64, frame: u32) {
         let len = u64::from(self.plan.length.max(1));
         // Synth notes from steps last just under one step.
         let gate = self
@@ -542,14 +671,33 @@ impl Engine {
         let idx = (step % len) as usize;
         if self.metronome && step.is_multiple_of(4) {
             let beat = step / 4;
-            self.click
-                .trigger(beat.is_multiple_of(u64::from(self.plan.beats_per_bar.max(1))));
+            let accent = beat.is_multiple_of(u64::from(self.plan.beats_per_bar.max(1)));
+            if self.triggers.len() < self.triggers.capacity() {
+                self.triggers.push(Trigger {
+                    frame,
+                    channel: CLICK_CHANNEL,
+                    key: u8::from(accent),
+                    velocity: 1.0,
+                    gate: 0,
+                });
+            }
         }
-        for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
+        for (c, ch) in self.plan.channels.iter().enumerate() {
             if let Some(&vel) = ch.steps.get(idx)
                 && vel > 0.0
             {
-                voice.trigger(STEP_KEY, vel, gate);
+                schedule(
+                    &mut self.plugins,
+                    &mut self.triggers,
+                    &self.plan,
+                    Trigger {
+                        frame,
+                        channel: c as u16,
+                        key: STEP_KEY,
+                        velocity: vel,
+                        gate,
+                    },
+                );
             }
         }
     }
@@ -569,16 +717,17 @@ impl Engine {
     }
 
     /// Triggers the piano-roll notes that start on absolute tick `tick`.
-    fn process_tick(&mut self, tick: u64) {
+    fn process_tick(&mut self, tick: u64, frame: u32) {
         let local = (tick % self.length_ticks()) as u32;
         if local == 0 {
             self.note_cursor.fill(0);
         }
         let samples_per_tick = self.samples_per_step as f32 / TICKS_PER_STEP as f32;
-        for ((voice, ch), cursor) in self
-            .voices
-            .iter_mut()
-            .zip(&self.plan.channels)
+        for ((c, ch), cursor) in self
+            .plan
+            .channels
+            .iter()
+            .enumerate()
             .zip(self.note_cursor.iter_mut())
         {
             while let Some(n) = ch.notes.get(*cursor) {
@@ -587,7 +736,18 @@ impl Engine {
                 }
                 if n.start == local {
                     let gate = (n.length as f32 * samples_per_tick) as u32;
-                    voice.trigger(n.key, n.velocity, gate.max(1));
+                    schedule(
+                        &mut self.plugins,
+                        &mut self.triggers,
+                        &self.plan,
+                        Trigger {
+                            frame,
+                            channel: c as u16,
+                            key: n.key,
+                            velocity: n.velocity,
+                            gate: gate.max(1),
+                        },
+                    );
                 }
                 *cursor += 1;
             }
@@ -602,37 +762,100 @@ impl Engine {
         let steps_per_sample =
             f64::from(self.plan.bpm.max(1.0)) / 60.0 * 4.0 / f64::from(self.sample_rate.max(1.0));
         self.samples_per_step = (1.0 / steps_per_sample.max(1e-9)).min(f64::from(u32::MAX)) as u32;
-        let mut peak_l = 0.0f32;
-        let mut peak_r = 0.0f32;
-        let mut track_peaks = [[0.0f32; 2]; MIXER_TRACKS];
+        let mut peaks = [[0.0f32; 2]; MIXER_TRACKS];
+        let mut start = 0;
+        while start < frames {
+            let end = (start + MAX_BLOCK).min(frames);
+            self.process_block(
+                &mut left[start..end],
+                &mut right[start..end],
+                steps_per_sample,
+                &mut peaks,
+            );
+            start = end;
+        }
+        // Events are best-effort: if the UI is not draining, drop them rather than block.
+        let _ = self.events.push(EngineEvent::Position {
+            playing: self.playing,
+            steps: self.position,
+        });
+        let _ = self.events.push(EngineEvent::Meter {
+            left: peaks[0][0],
+            right: peaks[0][1],
+        });
+        let _ = self.events.push(EngineEvent::TrackMeters(peaks));
+    }
+
+    /// Advances the transport over `frames` frames, collecting the notes that start in
+    /// them: built-in voices get [`Trigger`]s, plugin voices get their events directly.
+    fn schedule_block(&mut self, frames: usize, steps_per_sample: f64) {
+        self.triggers.clear();
+        for i in 0..frames {
+            if !self.playing {
+                break;
+            }
+            let frame = i as u32;
+            while self.playing && self.position >= self.next_trigger {
+                if self.stop_at_step.is_some_and(|stop| self.next_step >= stop) {
+                    self.playing = false;
+                    break;
+                }
+                self.trigger_step(self.next_step, frame);
+                self.next_step += 1;
+                self.next_trigger =
+                    self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
+            }
+            let ticks = self.position * f64::from(TICKS_PER_STEP);
+            while self.playing && ticks >= self.next_tick as f64 {
+                self.process_tick(self.next_tick, frame);
+                self.next_tick += 1;
+            }
+            self.position += steps_per_sample;
+        }
+    }
+
+    /// Renders at most [`MAX_BLOCK`] frames: schedule, run plugins, then mix frame by
+    /// frame. Track peaks are accumulated into `peaks` (`[0]` = master output).
+    fn process_block(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        steps_per_sample: f64,
+        peaks: &mut [[f32; 2]; MIXER_TRACKS],
+    ) {
+        let frames = left.len().min(right.len());
+        self.schedule_block(frames, steps_per_sample);
+        for (_, p) in &mut self.plugins {
+            p.render(frames);
+        }
         let has_fx: [bool; MIXER_TRACKS] = std::array::from_fn(|t| {
             self.plan.mixer.tracks[t]
                 .effects
                 .iter()
                 .any(Option::is_some)
         });
+        let mut next = 0;
         for i in 0..frames {
-            if self.playing {
-                while self.playing && self.position >= self.next_trigger {
-                    if self.stop_at_step.is_some_and(|stop| self.next_step >= stop) {
-                        self.playing = false;
-                        break;
-                    }
-                    self.trigger_step(self.next_step);
-                    self.next_step += 1;
-                    self.next_trigger =
-                        self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
+            while let Some(t) = self.triggers.get(next)
+                && t.frame as usize <= i
+            {
+                if t.channel == CLICK_CHANNEL {
+                    self.click.trigger(t.key != 0);
+                } else if let Some(v) = self.voices.get_mut(usize::from(t.channel)) {
+                    v.trigger(t.key, t.velocity, t.gate);
                 }
-                let ticks = self.position * f64::from(TICKS_PER_STEP);
-                while self.playing && ticks >= self.next_tick as f64 {
-                    self.process_tick(self.next_tick);
-                    self.next_tick += 1;
-                }
-                self.position += steps_per_sample;
+                next += 1;
             }
             let mut acc = [[0.0f32; 2]; MIXER_TRACKS];
             for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
-                let (vl, vr) = voice.next_frame();
+                let (vl, vr) = if let PlanVoice::Plugin(id) = ch.voice {
+                    self.plugins
+                        .iter()
+                        .find(|(c, _)| *c == id)
+                        .map_or((0.0, 0.0), |(_, p)| p.frame(i))
+                } else {
+                    voice.next_frame()
+                };
                 let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
                 acc[t][0] += vl * ch.gain_l;
                 acc[t][1] += vr * ch.gain_r;
@@ -645,8 +868,8 @@ impl Engine {
                 let (fl, fr) = self.run_chain(t, il, ir);
                 let track = &self.plan.mixer.tracks[t];
                 let (ol, or) = (fl * track.gain_l, fr * track.gain_r);
-                track_peaks[t][0] = track_peaks[t][0].max(ol.abs());
-                track_peaks[t][1] = track_peaks[t][1].max(or.abs());
+                peaks[t][0] = peaks[t][0].max(ol.abs());
+                peaks[t][1] = peaks[t][1].max(or.abs());
                 acc[0][0] += ol;
                 acc[0][1] += or;
             }
@@ -658,23 +881,11 @@ impl Engine {
                 (ml * master.gain_l + c + pl) * MASTER_GAIN,
                 (mr * master.gain_r + c + pr) * MASTER_GAIN,
             );
-            track_peaks[0][0] = track_peaks[0][0].max(l.abs());
-            track_peaks[0][1] = track_peaks[0][1].max(r.abs());
-            peak_l = peak_l.max(l.abs());
-            peak_r = peak_r.max(r.abs());
+            peaks[0][0] = peaks[0][0].max(l.abs());
+            peaks[0][1] = peaks[0][1].max(r.abs());
             left[i] = l;
             right[i] = r;
         }
-        // Events are best-effort: if the UI is not draining, drop them rather than block.
-        let _ = self.events.push(EngineEvent::Position {
-            playing: self.playing,
-            steps: self.position,
-        });
-        let _ = self.events.push(EngineEvent::Meter {
-            left: peak_l,
-            right: peak_r,
-        });
-        let _ = self.events.push(EngineEvent::TrackMeters(track_peaks));
     }
 }
 

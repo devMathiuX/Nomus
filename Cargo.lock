@@ -2492,6 +2492,7 @@ dependencies = [
  "egui",
  "nomus-core",
  "nomus-io",
+ "nomus-plugins",
  "nomus-project",
  "nomus-ui",
  "rfd",
@@ -2517,9 +2518,12 @@ name = "nomus-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "clack-host",
+ "clack-plugin",
  "criterion",
  "nomus-core",
  "nomus-dsp",
+ "nomus-plugins",
  "rtrb",
 ]
 

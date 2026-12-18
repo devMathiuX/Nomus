@@ -1,0 +1,227 @@
+//! The plugin list in the browser and the plugin instances behind plugin channels.
+
+use std::collections::{HashMap, HashSet};
+
+use egui::{RichText, Ui};
+use nomus_core::{Channel, ChannelId, Command, Instrument};
+use nomus_engine::{EngineCommand, PluginVoice};
+
+use super::Shell;
+
+/// A plugin the backend found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginListing {
+    /// CLAP plugin id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Vendor, possibly empty.
+    pub vendor: String,
+    /// `true` for instruments (the only kind Nomus can use so far).
+    pub instrument: bool,
+}
+
+/// Finds and runs plugins. Implemented by the app (on top of `nomus-plugins`), so the UI
+/// crate does not load plugin code itself.
+pub trait PluginBackend {
+    /// Scans the standard plugin folders. Loads every bundle: slow, call on demand.
+    fn scan(&mut self) -> Vec<PluginListing>;
+    /// Creates and activates an instance of plugin `id`, wrapped for the engine.
+    fn instantiate(&mut self, id: &str, sample_rate: f32) -> Result<PluginVoice, String>;
+    /// Takes back a voice the engine retired and deactivates its instance.
+    fn retire(&mut self, voice: PluginVoice);
+}
+
+/// Plugin state owned by the shell.
+#[derive(Default)]
+pub(super) struct PluginState {
+    backend: Option<Box<dyn PluginBackend>>,
+    /// Result of the last scan (`None` = not scanned yet this session).
+    listing: Option<Vec<PluginListing>>,
+    /// Plugin id installed in the engine per channel.
+    installed: HashMap<ChannelId, String>,
+    /// Instances that failed to start, not retried until the next scan.
+    failed: HashSet<(ChannelId, String)>,
+    /// Whether the browser shows plugins instead of samples.
+    pub(super) showing: bool,
+}
+
+impl std::fmt::Debug for PluginState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginState")
+            .field("backend", &self.backend.is_some())
+            .field("listed", &self.listing.as_ref().map(Vec::len))
+            .field("installed", &self.installed.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Shell {
+    /// Enables plugin hosting.
+    pub fn set_plugin_backend(&mut self, backend: Box<dyn PluginBackend>) {
+        self.plugins.backend = Some(backend);
+        self.plan_dirty = true;
+    }
+
+    /// Starts plugin instances for new plugin channels and removes those of channels that
+    /// are gone or changed. Call before sending a plan.
+    pub(super) fn sync_plugins(&mut self) {
+        let Some(sample_rate) = self
+            .engine
+            .as_ref()
+            .map(nomus_engine::EngineHandle::sample_rate)
+        else {
+            return;
+        };
+        let wanted: HashMap<ChannelId, String> = self
+            .project
+            .channels
+            .iter()
+            .filter_map(|c| match &c.instrument {
+                Instrument::Plugin { id, .. } => Some((c.id, id.clone())),
+                _ => None,
+            })
+            .collect();
+        let stale: Vec<ChannelId> = self
+            .plugins
+            .installed
+            .iter()
+            .filter(|(ch, id)| wanted.get(ch) != Some(id))
+            .map(|(ch, _)| *ch)
+            .collect();
+        for ch in stale {
+            self.plugins.installed.remove(&ch);
+            self.send(EngineCommand::SetPlugin {
+                channel: ch,
+                voice: None,
+            });
+        }
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return;
+        };
+        let mut started = Vec::new();
+        let mut errors = Vec::new();
+        for (ch, id) in wanted {
+            if self.plugins.installed.contains_key(&ch)
+                || self.plugins.failed.contains(&(ch, id.clone()))
+            {
+                continue;
+            }
+            match backend.instantiate(&id, sample_rate) {
+                Ok(voice) => started.push((ch, id, voice)),
+                Err(e) => {
+                    tracing::warn!(plugin = %id, error = %e, "plugin failed to start");
+                    errors.push(format!("Could not start plugin {id}: {e}"));
+                    self.plugins.failed.insert((ch, id));
+                }
+            }
+        }
+        for (ch, id, voice) in started {
+            self.plugins.installed.insert(ch, id);
+            self.send(EngineCommand::SetPlugin {
+                channel: ch,
+                voice: Some(Box::new(voice)),
+            });
+        }
+        for e in errors {
+            self.notify(e, true);
+        }
+    }
+
+    /// Hands voices the engine gave back to the backend for deactivation.
+    pub(super) fn retire_plugins(&mut self) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let retired = engine.take_retired_plugins();
+        if let Some(backend) = self.plugins.backend.as_mut() {
+            for voice in retired {
+                backend.retire(voice);
+            }
+        }
+    }
+
+    fn add_plugin_channel(&mut self, listing: &PluginListing) {
+        let channel = Channel::new(
+            ChannelId(self.project.next_id),
+            listing.name.clone(),
+            Instrument::Plugin {
+                id: listing.id.clone(),
+                name: listing.name.clone(),
+            },
+        );
+        let index = self.project.channels.len();
+        self.edit(Command::AddChannel {
+            index,
+            channel,
+            rows: Vec::new(),
+            notes: Vec::new(),
+        });
+    }
+
+    /// The plugin list.
+    pub(super) fn plugin_browser(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            ui.label(RichText::new("Plugins unavailable.").color(p.text_muted));
+            return;
+        };
+        let scanned = self.plugins.listing.is_some();
+        if ui
+            .button(if scanned {
+                "Rescan"
+            } else {
+                "Scan for plugins"
+            })
+            .on_hover_text("Looks for CLAP plugins in the standard folders")
+            .clicked()
+        {
+            self.plugins.listing = Some(backend.scan());
+            self.plugins.failed.clear();
+            self.plan_dirty = true;
+        }
+        let Some(listing) = self.plugins.listing.clone() else {
+            ui.label(
+                RichText::new("Plugins are scanned on request, never at start-up.")
+                    .color(p.text_muted),
+            );
+            return;
+        };
+        let mut add = None;
+        egui::ScrollArea::vertical()
+            .max_height(ui.available_height() - 80.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if listing.is_empty() {
+                    ui.label(RichText::new("No CLAP plugins found.").color(p.text_muted));
+                }
+                for l in &listing {
+                    let tip = if l.vendor.is_empty() {
+                        l.id.clone()
+                    } else {
+                        format!("{} · {}", l.vendor, l.id)
+                    };
+                    if l.instrument {
+                        let r = ui
+                            .selectable_label(false, l.name.as_str())
+                            .on_hover_text(format!("{tip}\nDouble-click to add to the rack"));
+                        if r.double_clicked() {
+                            add = Some(l.clone());
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Add to Channel Rack").clicked() {
+                                add = Some(l.clone());
+                                ui.close();
+                            }
+                        });
+                    } else {
+                        ui.label(RichText::new(l.name.as_str()).color(p.text_muted))
+                            .on_hover_text(format!("{tip}\nEffect plugins are not supported yet"));
+                    }
+                }
+            });
+        if let Some(l) = add {
+            self.add_plugin_channel(&l);
+        }
+    }
+}
