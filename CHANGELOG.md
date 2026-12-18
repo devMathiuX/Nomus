@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - FLAC export (16-bit dithered or 24-bit) from the export dialog, renamed "Export audio".
 - Stem export: one file per mixer track that has channels routed to it, into a chosen
   folder.
+- Audio recording: with record armed in song mode, the default audio input is recorded
+  while the transport runs (32-bit float WAV next to the project) and placed as an audio
+  clip where playback started, on the first free track. One undo step.
 
 ## [0.1.0] - 2026-12-17 "First Beat"
 

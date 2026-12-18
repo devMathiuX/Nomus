@@ -34,7 +34,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 - [ ] CLAP hosting (scan, load, GUI, state, parameter automation)
 - [ ] Automation clips
-- [ ] Audio recording
+- [x] Audio recording (default input; input selection and latency compensation later)
 - [x] FLAC export, stem export
 - [ ] Flatpak manifest
 

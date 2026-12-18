@@ -50,6 +50,7 @@ mod record;
 
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
+pub use record::RecordRequest;
 
 /// The channel name button in the rack; the selected channel gets an accent outline.
 fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> egui::Response {
@@ -413,8 +414,9 @@ impl Shell {
         if playing {
             self.sync_engine();
             self.send(EngineCommand::Play);
+            self.transport_started();
         } else {
-            self.commit_take();
+            self.transport_stopped();
             self.send(EngineCommand::Stop);
         }
     }
@@ -548,7 +550,10 @@ impl Shell {
             self.toggle_play(now);
         }
         let rec = widgets::glyph_button(ui, &p, Glyph::Record, self.record.armed, 26.0)
-            .on_hover_text("Record arm: play MIDI notes into the pattern while playing (R)");
+            .on_hover_text(
+                "Record arm (R). Pattern mode: MIDI notes into the pattern. \
+                 Song mode: the audio input, as a clip where playback starts.",
+            );
         if rec.clicked() || plain_key(ui, Key::R) {
             self.toggle_record();
         }

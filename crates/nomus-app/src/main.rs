@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use nomus_core::{Command, Project};
-use nomus_io::{AudioOutput, MidiInputs};
-use nomus_ui::{ExportFormat, ExportSettings, FileRequest, SampleBackend, SampleData, Shell};
+use nomus_io::{AudioOutput, MidiInputs, Recording};
+use nomus_ui::{
+    ExportFormat, ExportSettings, FileRequest, RecordRequest, SampleBackend, SampleData, Shell,
+};
 use session::{AUTOSAVE_SECONDS, Session};
 
 struct NomusApp {
@@ -18,6 +20,8 @@ struct NomusApp {
     audio: Option<AudioOutput>,
     /// Keeps the MIDI input connections open.
     _midi: Option<MidiInputs>,
+    /// The audio take being recorded.
+    recording: Option<Recording>,
     /// Engine sample rate (samples are decoded at it; exports render at it).
     sample_rate: u32,
     session: Session,
@@ -107,6 +111,71 @@ impl NomusApp {
                 self.save(true);
             }
             FileRequest::Export(settings) => self.export(settings),
+        }
+    }
+
+    /// Folder for new audio takes: "<project> recordings" next to a saved project, else
+    /// the app's data folder.
+    fn recordings_dir(&self) -> Option<PathBuf> {
+        match self.shell.project_path() {
+            Some(p) => {
+                let stem = p.file_stem().map_or_else(
+                    || "Untitled".to_owned(),
+                    |s| s.to_string_lossy().into_owned(),
+                );
+                Some(p.with_file_name(format!("{stem} recordings")))
+            }
+            None => self.session.recordings_dir(),
+        }
+    }
+
+    fn handle_record_request(&mut self, req: RecordRequest) {
+        match req {
+            RecordRequest::Start => {
+                let Some(dir) = self.recordings_dir() else {
+                    self.shell.cancel_audio_take();
+                    self.shell.notify("No folder for recordings", true);
+                    return;
+                };
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                let path = dir.join(format!("take-{stamp}.wav"));
+                let started = std::fs::create_dir_all(&dir)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| Recording::start(&path).map_err(|e| e.to_string()));
+                match started {
+                    Ok(rec) => self.recording = Some(rec),
+                    Err(e) => {
+                        self.shell.cancel_audio_take();
+                        self.shell.notify(format!("Recording failed: {e}"), true);
+                    }
+                }
+            }
+            RecordRequest::Stop => {
+                let Some(rec) = self.recording.take() else {
+                    self.shell.cancel_audio_take();
+                    return;
+                };
+                match rec.finish() {
+                    Ok(take) => {
+                        self.shell.add_recorded_clip(&take.path, take.seconds());
+                        let mut msg = format!(
+                            "Recorded {:.1} s to {}",
+                            take.seconds(),
+                            take.path.display()
+                        );
+                        if take.overruns > 0 {
+                            msg.push_str(" (some audio was dropped: the disk was too slow)");
+                        }
+                        self.shell.notify(msg, take.overruns > 0);
+                    }
+                    Err(e) => {
+                        self.shell.cancel_audio_take();
+                        self.shell.notify(format!("Recording failed: {e}"), true);
+                    }
+                }
+            }
         }
     }
 
@@ -213,6 +282,9 @@ impl eframe::App for NomusApp {
         if let Some(req) = self.shell.take_file_request() {
             self.handle_file_request(req);
         }
+        if let Some(req) = self.shell.take_record_request() {
+            self.handle_record_request(req);
+        }
         self.maybe_autosave(ui.ctx());
     }
 
@@ -317,6 +389,7 @@ fn main() -> Result<()> {
                 shell,
                 audio,
                 _midi: midi,
+                recording: None,
                 sample_rate,
                 session,
                 autosaved_revision: 0,

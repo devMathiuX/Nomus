@@ -8,6 +8,7 @@
 mod export;
 mod midi;
 mod output;
+mod record;
 mod sample;
 
 pub use export::{
@@ -16,4 +17,5 @@ pub use export::{
 };
 pub use midi::{MidiInputs, parse_midi};
 pub use output::{AudioOutput, OutputError};
+pub use record::{RecordError, RecordedTake, Recording};
 pub use sample::{AUDIO_EXTENSIONS, MAX_SAMPLE_SECONDS, SampleError, is_audio_file, load_sample};
