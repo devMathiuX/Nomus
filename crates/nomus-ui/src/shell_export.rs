@@ -1,11 +1,9 @@
 //! The "Export audio" dialog (WAV or FLAC).
 
-use egui::{Key, KeyboardShortcut, Modifiers, RichText, Ui, vec2};
+use egui::{RichText, Ui, vec2};
 use nomus_engine::RenderPlan;
 
 use super::{FileRequest, Shell};
-
-const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
 
 /// File type and sample format of an export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -86,14 +84,12 @@ impl Shell {
         self.export.open = true;
     }
 
-    pub(super) fn handle_export_shortcut(&mut self, ui: &mut Ui) {
-        if ui.input_mut(|i| i.consume_shortcut(&EXPORT)) {
-            self.open_export();
-        }
-    }
-
     pub(super) fn export_menu_item(&mut self, ui: &mut Ui) {
-        let text = format!("Export audio…    {}", ui.ctx().format_shortcut(&EXPORT));
+        let text = format!(
+            "Export audio…    {}",
+            self.keymap
+                .hint(ui.ctx(), super::command_palette::Action::Export)
+        );
         if ui.button(text).clicked() {
             self.open_export();
             ui.close();

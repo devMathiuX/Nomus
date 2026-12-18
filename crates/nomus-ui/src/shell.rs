@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use egui::{
-    Align2, CornerRadius, FontId, Key, KeyboardShortcut, Modifiers, RichText, Stroke, Ui, vec2,
-};
+use egui::{Align2, CornerRadius, FontId, Key, Modifiers, RichText, Stroke, Ui, vec2};
 use nomus_core::{Command, History, PatternId, Project};
 use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, FxSync, MIXER_TRACKS};
 
@@ -13,13 +11,6 @@ pub use file::FileRequest;
 use crate::logo;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Glyph, KnobEdit, StepEdit};
-
-const PLAY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Space);
-const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
-const REDO: KeyboardShortcut =
-    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::Z);
-const REDO_ALT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
-const TOGGLE_BROWSER: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::B);
 
 #[path = "shell_instrument.rs"]
 mod instrument;
@@ -56,6 +47,9 @@ mod automation;
 
 #[path = "shell_palette.rs"]
 mod command_palette;
+
+#[path = "shell_keys.rs"]
+mod keys;
 
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
@@ -235,15 +229,6 @@ impl Tab {
             Self::Mixer => "Mixer",
         }
     }
-
-    fn shortcut(self) -> Key {
-        match self {
-            Self::ChannelRack => Key::F6,
-            Self::PianoRoll => Key::F7,
-            Self::Playlist => Key::F5,
-            Self::Mixer => Key::F9,
-        }
-    }
 }
 
 /// Transport state as the UI sees it.
@@ -306,6 +291,8 @@ pub struct Shell {
     record: record::RecordState,
     plugins: plugins::PluginState,
     automation: automation::AutomationState,
+    keymap: keys::Keymap,
+    keys: keys::KeysState,
 }
 
 /// Consumes a bare key press used as a shortcut, unless a text field (or another widget
@@ -358,6 +345,8 @@ impl Shell {
             record: record::RecordState::default(),
             plugins: plugins::PluginState::default(),
             automation: automation::AutomationState::default(),
+            keymap: keys::Keymap::default(),
+            keys: keys::KeysState::default(),
         }
     }
 
@@ -512,35 +501,6 @@ impl Shell {
         }
     }
 
-    fn handle_shortcuts(&mut self, ui: &mut Ui, now: f64) {
-        let (play, undo, redo, browser, tab) = ui.input_mut(|i| {
-            let tab = Tab::ALL
-                .into_iter()
-                .find(|t| i.consume_key(Modifiers::NONE, t.shortcut()));
-            (
-                i.consume_shortcut(&PLAY),
-                i.consume_shortcut(&UNDO),
-                i.consume_shortcut(&REDO) || i.consume_shortcut(&REDO_ALT),
-                i.consume_shortcut(&TOGGLE_BROWSER),
-                tab,
-            )
-        });
-        if play {
-            self.toggle_play(now);
-        }
-        if redo {
-            self.redo();
-        } else if undo {
-            self.undo();
-        }
-        if browser {
-            self.browser_open = !self.browser_open;
-        }
-        if let Some(t) = tab {
-            self.tab = t;
-        }
-    }
-
     fn undo(&mut self) {
         self.commit_take();
         self.history.undo(&mut self.project);
@@ -564,9 +524,8 @@ impl Shell {
         self.poll_engine(now);
         self.handle_palette_shortcut(ui);
         if !self.palette_state_open() {
-            self.handle_shortcuts(ui, now);
+            self.handle_shortcuts(ui);
         }
-        self.handle_file_shortcuts(ui);
         self.update_title(ui);
         let beat = self.beat_position(now);
 
@@ -625,6 +584,7 @@ impl Shell {
         self.effect_window(ui);
         self.automation_window(ui);
         self.command_palette(ui);
+        self.shortcuts_window(ui);
 
         self.sync_engine();
         self.sync_midi_target();
@@ -655,27 +615,40 @@ impl Shell {
     /// Play, stop, record-arm and metronome buttons.
     fn transport_buttons(&mut self, ui: &mut Ui, now: f64) {
         let p = self.palette;
+        let keys = |a| {
+            let k = self.keymap.hint(ui.ctx(), a);
+            if k.is_empty() {
+                String::new()
+            } else {
+                format!(" ({k})")
+            }
+        };
+        let (play_keys, rec_keys, metro_keys) = (
+            keys(command_palette::Action::PlayStop),
+            keys(command_palette::Action::ToggleRecord),
+            keys(command_palette::Action::ToggleMetronome),
+        );
         let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 26.0)
-            .on_hover_text("Play / pause (Space)");
+            .on_hover_text(format!("Play / pause{play_keys}"));
         if play.clicked() && !self.transport.playing {
             self.toggle_play(now);
         }
-        let stop =
-            widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0).on_hover_text("Stop (Space)");
+        let stop = widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0)
+            .on_hover_text(format!("Stop{play_keys}"));
         if stop.clicked() && self.transport.playing {
             self.toggle_play(now);
         }
         let rec = widgets::glyph_button(ui, &p, Glyph::Record, self.record.armed, 26.0)
-            .on_hover_text(
-                "Record arm (R). Pattern mode: MIDI notes into the pattern. \
-                 Song mode: the audio input, as a clip where playback starts.",
-            );
-        if rec.clicked() || plain_key(ui, Key::R) {
+            .on_hover_text(format!(
+                "Record arm{rec_keys}. Pattern mode: MIDI notes into the pattern. \
+                 Song mode: the audio input, as a clip where playback starts."
+            ));
+        if rec.clicked() {
             self.toggle_record();
         }
         let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
-            .on_hover_text("Metronome (M)");
-        if metro.clicked() || plain_key(ui, Key::M) {
+            .on_hover_text(format!("Metronome{metro_keys}"));
+        if metro.clicked() {
             self.toggle_metronome();
         }
     }
@@ -854,18 +827,21 @@ impl Shell {
             self.sample_browser(ui);
         }
         ui.add_space(12.0);
-        ui.checkbox(&mut self.reduce_motion, "Reduce motion");
+        if ui
+            .checkbox(&mut self.reduce_motion, "Reduce motion")
+            .changed()
+        {
+            self.keys.settings_changed = true;
+        }
+        if ui.button("Keyboard shortcuts…").clicked() {
+            self.keys.open = true;
+        }
         let mut light = !self.palette.dark;
         if ui
             .checkbox(&mut light, "Light theme (Nomus Paper)")
             .changed()
         {
-            self.palette = if light {
-                Palette::PAPER
-            } else {
-                Palette::NIGHT
-            };
-            theme::apply(ui.ctx(), &self.palette);
+            self.set_light_theme(ui.ctx(), light);
         }
     }
 
@@ -885,7 +861,16 @@ impl Shell {
                     } else {
                         p.bg_base
                     }))
-                    .on_hover_text(format!("{} ({:?})", t.label(), t.shortcut()));
+                    .on_hover_text({
+                        let keys = self
+                            .keymap
+                            .hint(ui.ctx(), command_palette::Action::ShowTab(t));
+                        if keys.is_empty() {
+                            t.label().to_owned()
+                        } else {
+                            format!("{} ({keys})", t.label())
+                        }
+                    });
                 if selected {
                     let rect = r.rect;
                     ui.painter().line_segment(
