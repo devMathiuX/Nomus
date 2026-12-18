@@ -268,6 +268,7 @@ pub fn install(
     apply(package, &pkg_path, &scratch.0, exe)
 }
 
+/// Whether a zip entry is the Windows executable (any folder, any letter case).
 #[cfg(any(windows, test))]
 fn is_executable_name(name: &str) -> bool {
     Path::new(name)

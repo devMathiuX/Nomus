@@ -59,6 +59,8 @@ pub struct Updater {
     /// Path the program was started from.
     exe: Option<PathBuf>,
     prefs_path: Option<PathBuf>,
+    /// A check is running whose success should count as today's check.
+    stamp_pending: bool,
     prefs: Prefs,
 }
 
@@ -85,6 +87,7 @@ impl Updater {
             exe: std::env::current_exe().ok(),
             prefs_path,
             prefs,
+            stamp_pending: false,
         }
     }
 
@@ -136,8 +139,8 @@ impl Updater {
         self.manual = manual;
         self.dismissed = None;
         self.set_state(State::Checking);
-        self.prefs.last_check = now_secs();
-        self.save_prefs();
+        // Stamped only once GitHub answers, so starting offline doesn't skip a day.
+        self.stamp_pending = true;
         let state = Arc::clone(&self.state);
         let skipped = if manual {
             None
@@ -213,6 +216,13 @@ impl Updater {
     /// Draws the pop-up when there is something to show.
     pub fn ui(&mut self, ctx: &egui::Context) -> Action {
         let state = self.state();
+        if self.stamp_pending && !matches!(state, State::Checking) {
+            self.stamp_pending = false;
+            if matches!(state, State::UpToDate | State::Available(_)) {
+                self.prefs.last_check = now_secs();
+                self.save_prefs();
+            }
+        }
         let wants_popup = match &state {
             State::Idle => false,
             State::Available(_) | State::Downloading(..) | State::Installed(_) => true,
