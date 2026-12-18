@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Windows: no console window opens next to Nomus.
 - Stopping playback (Space) silences audio clips and the browser preview instead of
   letting a song play to its end.
 

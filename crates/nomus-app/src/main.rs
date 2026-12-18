@@ -2,6 +2,10 @@
 //!
 //! The binary wires the core model, UI and (soon) audio engine together.
 
+// Release builds on Windows are GUI apps: no console window opens with Nomus. Debug
+// builds keep the console for logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod plugins;
 mod session;
 mod update;
