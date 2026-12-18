@@ -38,7 +38,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] FLAC export, stem export
 - [x] Flatpak manifest
 
-## v0.3 "Flow"
+## v0.3 "Flow" (ready for v0.3.0)
 
 - [x] Sidechain routing, send buses
 - [x] Pattern variations
