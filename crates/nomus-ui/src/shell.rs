@@ -79,14 +79,14 @@ fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> 
 
 /// What the channel context menu asked for.
 enum MenuAction {
-    Edit(Command),
+    Edit(Box<Command>),
     PianoRoll,
     Automate(nomus_core::AutomationTarget),
 }
 
 /// The channel name button's context menu.
 fn channel_menu(ui: &mut Ui, ch: &nomus_core::Channel) -> Option<MenuAction> {
-    let mut action = Shell::route_menu(ui, ch.insert, ch.id).map(MenuAction::Edit);
+    let mut action = Shell::route_menu(ui, ch.insert, ch.id).map(|c| MenuAction::Edit(Box::new(c)));
     if ui.button("Open in Piano Roll").clicked() {
         action = Some(MenuAction::PianoRoll);
         ui.close();
@@ -106,10 +106,10 @@ fn channel_menu(ui: &mut Ui, ch: &nomus_core::Channel) -> Option<MenuAction> {
         }
     });
     if ui.button("Delete channel").clicked() {
-        action = Some(MenuAction::Edit(Command::RemoveChannel {
+        action = Some(MenuAction::Edit(Box::new(Command::RemoveChannel {
             channel: ch.id,
             next_id: None,
-        }));
+        })));
         ui.close();
     }
     action
@@ -946,7 +946,7 @@ impl Shell {
                     open_editor = Some(ch.id);
                 }
                 r.context_menu(|ui| match channel_menu(ui, ch) {
-                    Some(MenuAction::Edit(c)) => cmds.push(c),
+                    Some(MenuAction::Edit(c)) => cmds.push(*c),
                     Some(MenuAction::PianoRoll) => open_piano = Some(ch.id),
                     Some(MenuAction::Automate(t)) => automate = Some(t),
                     None => {}

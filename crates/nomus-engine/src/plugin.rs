@@ -107,6 +107,15 @@ impl PluginVoice {
         self.events.clear();
     }
 
+    /// Runs the plugin as an effect: `left`/`right` (at most [`MAX_BLOCK`] frames) hold
+    /// the input and receive the output. Real-time safe.
+    pub(crate) fn process_effect(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let n = left.len().min(right.len()).min(MAX_BLOCK);
+        self.processor
+            .process(&mut left[..n], &mut right[..n], &self.events);
+        self.events.clear();
+    }
+
     /// Output frame `i` of the last render.
     #[inline]
     pub(crate) fn frame(&self, i: usize) -> (f32, f32) {

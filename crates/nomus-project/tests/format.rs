@@ -195,6 +195,22 @@ fn plugin_channels_keep_their_state_as_base64() {
 }
 
 #[test]
+fn effect_plugins_round_trip_with_their_state() {
+    use nomus_core::{Effect, PluginState};
+    let mut p = nomus_core::Project::new();
+    p.mixer.inserts[2].effects[0] = Some(Effect::Plugin {
+        id: "org.example.verb".into(),
+        name: "Verb".into(),
+        state: Some(PluginState(vec![9, 8, 7])),
+    });
+    p.mixer.inserts[2].effects[1] = Some(Effect::DEFAULTS[1].clone());
+    let text = nomus_project::to_string(&p).unwrap();
+    assert!(text.contains("org.example.verb"), "{text}");
+    let back = nomus_project::from_str(&text).unwrap();
+    assert_eq!(back.mixer, p.mixer);
+}
+
+#[test]
 fn automation_clips_round_trip_and_are_cleaned_on_load() {
     use nomus_core::{AutomationPoint, AutomationTarget, Clip, ClipSource};
     let mut p = nomus_core::Project::with_default_kit();

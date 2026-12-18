@@ -50,6 +50,7 @@ impl PluginBackend for ClapBackend {
                 self.known.insert(info.id.clone(), bundle.clone());
                 out.push(PluginListing {
                     instrument: info.kind == PluginKind::Instrument,
+                    effect: info.kind == PluginKind::Effect,
                     id: info.id,
                     name: info.name,
                     vendor: info.vendor,

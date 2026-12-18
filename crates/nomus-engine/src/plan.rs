@@ -18,8 +18,11 @@ pub struct PlanTrack {
     pub gain_l: f32,
     /// Right gain.
     pub gain_r: f32,
-    /// Effect slots (times already converted to seconds).
+    /// Built-in effect slots (times already converted to seconds).
     pub effects: [Option<EffectParams>; FX_SLOTS],
+    /// Slots holding a CLAP effect plugin (their `effects` entry is `None`). The engine
+    /// runs the plugin installed with [`crate::EngineCommand::SetFxPlugin`].
+    pub plugins: [bool; FX_SLOTS],
 }
 
 impl Default for PlanTrack {
@@ -28,6 +31,7 @@ impl Default for PlanTrack {
             gain_l: 1.0,
             gain_r: 1.0,
             effects: [None; FX_SLOTS],
+            plugins: [false; FX_SLOTS],
         }
     }
 }
@@ -50,9 +54,10 @@ impl Default for PlanMixer {
     }
 }
 
-/// Converts a stored effect to DSP parameters at `bpm`.
-pub fn effect_params(e: &Effect, bpm: f32) -> EffectParams {
-    match *e {
+/// Converts a stored effect to DSP parameters at `bpm` (`None` for a plugin, which has no
+/// built-in parameters).
+pub fn effect_params(e: &Effect, bpm: f32) -> Option<EffectParams> {
+    Some(match *e {
         Effect::Eq3 {
             low_db,
             mid_db,
@@ -85,7 +90,8 @@ pub fn effect_params(e: &Effect, bpm: f32) -> EffectParams {
             mix,
         },
         Effect::Reverb { size, damping, mix } => EffectParams::Reverb { size, damping, mix },
-    }
+        Effect::Plugin { .. } => return None,
+    })
 }
 
 /// Compiles the Playlist's automation clips for the plan range `from..to` (song ticks).
@@ -216,8 +222,9 @@ fn plan_mixer(project: &Project) -> PlanMixer {
             0.0
         };
         (out.gain_l, out.gain_r) = pan_gains(volume, t.pan);
-        for (slot, e) in out.effects.iter_mut().zip(&t.effects) {
-            *slot = e.as_ref().map(|e| effect_params(e, project.bpm));
+        for (slot, e) in t.effects.iter().enumerate() {
+            out.effects[slot] = e.as_ref().and_then(|e| effect_params(e, project.bpm));
+            out.plugins[slot] = e.as_ref().is_some_and(Effect::is_plugin);
         }
     }
     m

@@ -180,7 +180,7 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
             track.volume = volume;
             track.pan = pan;
             track.mute = mute;
-            track.effects[1] = effect.map(|e| nomus_core::Effect::DEFAULTS[e]);
+            track.effects[1] = effect.map(|e| nomus_core::Effect::DEFAULTS[e].clone());
             Command::SetMixerTrack { index, track }
         }
         Op::Ceiling(db) => Command::SetLimiterCeiling(db),

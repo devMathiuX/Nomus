@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- CLAP effect plugins in mixer slots: right-click a slot > Plugins. They process the
+  track in blocks on the audio thread (no allocation), keep their state in the project,
+  open their editor from the slot, and are included in exports and stems. Mixing now
+  runs per block and per track.
 - Installers: a per-user Windows installer (Start menu entry, optional desktop icon,
   `.nomus` file association, uninstaller, no administrator rights) and a Linux `.deb`.
   The in-app updater updates `.deb` installs through `pkexec dpkg -i` and leaves Flatpak
