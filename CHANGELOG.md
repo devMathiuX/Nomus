@@ -6,9 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
 ### Added
 
-- The song position marker moves freely: drag along the Playlist ruler (no snapping)
+- Recording bar in the Playlist: one Record button records the microphone from the
+  start marker onto the chosen track, with a one-bar count-in, metronome and input
+  choices. The take is drawn live (red, with its level) and becomes an audio clip.
+- Drag files from the browser onto a Playlist track (a ghost shows the real length) or
+  onto the Channel Rack.
+- Audio clips show their waveform, so a clip's length matches its sound.
+- Settings window (top right): theme, reduce motion, sample folders, keyboard shortcuts.
+- Song position marker that moves freely: drag along the Playlist ruler (no snapping)
   and playback starts exactly there, even inside an audio clip. Ctrl+drag the ruler
   selects a loop region, like FL Studio.
 - Time in seconds everywhere: the top bar shows minutes:seconds (with bar:beat:step),
@@ -25,23 +34,6 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Stopping during the count-in no longer leaves a clip pointing at an empty file.
-
-## [0.3.1] - 2026-12-18
-
-### Added
-
-- Recording bar in the Playlist: one Record button records the microphone from the
-  start marker onto the chosen track, with a one-bar count-in, metronome and input
-  choices. The take is drawn live (red, with its level) and becomes an audio clip.
-- Song position marker: click the Playlist ruler to choose where playback and recording
-  start. Audio clips that begin earlier play from the matching point.
-- Drag files from the browser onto a Playlist track (a ghost shows the real length) or
-  onto the Channel Rack.
-- Audio clips show their waveform, so a clip's length matches its sound.
-- Settings window (top right): theme, reduce motion, keyboard shortcuts.
-
-### Fixed
-
 - Windows: no console window opens next to Nomus.
 - Stopping playback (Space) silences audio clips and the browser preview instead of
   letting a song play to its end.
