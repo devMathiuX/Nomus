@@ -10,11 +10,13 @@ authors.workspace = true
 
 [dependencies]
 clack-host = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-host", "state"] }
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 clack-plugin = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-host", "clack-plugin", "state"] }
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 
 [lints]

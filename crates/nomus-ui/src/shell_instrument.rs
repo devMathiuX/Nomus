@@ -120,7 +120,9 @@ impl Shell {
                         replace_sample.clone_from(&selected);
                     }
                 }
-                Instrument::Plugin { ref id, ref name } => {
+                Instrument::Plugin {
+                    ref id, ref name, ..
+                } => {
                     ui.label(RichText::new(name).color(p.text_primary).strong());
                     ui.label(RichText::new(format!("CLAP plugin · {id}")).color(p.text_muted));
                 }

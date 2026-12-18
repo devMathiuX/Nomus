@@ -26,8 +26,16 @@ pub struct PluginListing {
 pub trait PluginBackend {
     /// Scans the standard plugin folders. Loads every bundle: slow, call on demand.
     fn scan(&mut self) -> Vec<PluginListing>;
-    /// Creates and activates an instance of plugin `id`, wrapped for the engine.
-    fn instantiate(&mut self, id: &str, sample_rate: f32) -> Result<PluginVoice, String>;
+    /// Creates and activates an instance of plugin `id`, restoring `state` if given, and
+    /// wraps it for the engine.
+    fn instantiate(
+        &mut self,
+        id: &str,
+        state: Option<&[u8]>,
+        sample_rate: f32,
+    ) -> Result<PluginVoice, String>;
+    /// The current state of the instance behind the voice tagged `tag`.
+    fn save_state(&mut self, tag: u64) -> Option<Vec<u8>>;
     /// Takes back a voice the engine retired and deactivates its instance.
     fn retire(&mut self, voice: PluginVoice);
 }
@@ -38,8 +46,8 @@ pub(super) struct PluginState {
     backend: Option<Box<dyn PluginBackend>>,
     /// Result of the last scan (`None` = not scanned yet this session).
     listing: Option<Vec<PluginListing>>,
-    /// Plugin id installed in the engine per channel.
-    installed: HashMap<ChannelId, String>,
+    /// Plugin id and voice tag installed in the engine per channel.
+    installed: HashMap<ChannelId, (String, u64)>,
     /// Instances that failed to start, not retried until the next scan.
     failed: HashSet<(ChannelId, String)>,
     /// Whether the browser shows plugins instead of samples.
@@ -59,8 +67,8 @@ impl std::fmt::Debug for PluginState {
 /// Fresh plugin instances for an export, from the shell's backend.
 pub struct ExportPlugins<'a> {
     backend: Option<&'a mut Box<dyn PluginBackend>>,
-    /// Plugin id per channel of the project being exported.
-    ids: HashMap<ChannelId, String>,
+    /// Plugin id and state per channel of the project being exported.
+    ids: HashMap<ChannelId, (String, Option<Vec<u8>>)>,
     /// Plugins that failed to start, reported once by the caller.
     pub errors: Vec<String>,
 }
@@ -88,10 +96,10 @@ impl OfflinePlugins for ExportPlugins<'_> {
             if ch.gain_l == 0.0 && ch.gain_r == 0.0 {
                 continue; // muted, or not part of this stem
             }
-            let Some(id) = self.ids.get(&channel) else {
+            let Some((id, state)) = self.ids.get(&channel) else {
                 continue;
             };
-            match backend.instantiate(id, sample_rate) {
+            match backend.instantiate(id, state.as_deref(), sample_rate) {
                 Ok(v) => out.push((channel, v)),
                 Err(e) => {
                     let msg = format!("Plugin {id} left out of the export: {e}");
@@ -115,12 +123,15 @@ impl Shell {
     /// Plugin instances for exporting the current project (silent plugin channels when
     /// hosting is unavailable).
     pub fn export_plugins(&mut self) -> ExportPlugins<'_> {
+        self.capture_plugin_states();
         let ids = self
             .project
             .channels
             .iter()
             .filter_map(|c| match &c.instrument {
-                Instrument::Plugin { id, .. } => Some((c.id, id.clone())),
+                Instrument::Plugin { id, state, .. } => {
+                    Some((c.id, (id.clone(), state.as_ref().map(|s| s.0.clone()))))
+                }
                 _ => None,
             })
             .collect();
@@ -128,6 +139,24 @@ impl Shell {
             backend: self.plugins.backend.as_mut(),
             ids,
             errors: Vec::new(),
+        }
+    }
+
+    /// Copies the state of every running plugin instance into its channel, so saving
+    /// the project keeps it. Call before saving. Not an undoable edit.
+    pub fn capture_plugin_states(&mut self) {
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return;
+        };
+        for ch in &mut self.project.channels {
+            let Some((_, tag)) = self.plugins.installed.get(&ch.id) else {
+                continue;
+            };
+            if let Instrument::Plugin { state, .. } = &mut ch.instrument
+                && let Some(bytes) = backend.save_state(*tag)
+            {
+                *state = Some(nomus_core::PluginState(bytes));
+            }
         }
     }
 
@@ -147,12 +176,14 @@ impl Shell {
         else {
             return;
         };
-        let wanted: HashMap<ChannelId, String> = self
+        let wanted: HashMap<ChannelId, (String, Option<Vec<u8>>)> = self
             .project
             .channels
             .iter()
             .filter_map(|c| match &c.instrument {
-                Instrument::Plugin { id, .. } => Some((c.id, id.clone())),
+                Instrument::Plugin { id, state, .. } => {
+                    Some((c.id, (id.clone(), state.as_ref().map(|s| s.0.clone()))))
+                }
                 _ => None,
             })
             .collect();
@@ -160,7 +191,7 @@ impl Shell {
             .plugins
             .installed
             .iter()
-            .filter(|(ch, id)| wanted.get(ch) != Some(id))
+            .filter(|(ch, (id, _))| wanted.get(ch).map(|w| &w.0) != Some(id))
             .map(|(ch, _)| *ch)
             .collect();
         for ch in stale {
@@ -175,13 +206,13 @@ impl Shell {
         };
         let mut started = Vec::new();
         let mut errors = Vec::new();
-        for (ch, id) in wanted {
+        for (ch, (id, state)) in wanted {
             if self.plugins.installed.contains_key(&ch)
                 || self.plugins.failed.contains(&(ch, id.clone()))
             {
                 continue;
             }
-            match backend.instantiate(&id, sample_rate) {
+            match backend.instantiate(&id, state.as_deref(), sample_rate) {
                 Ok(voice) => started.push((ch, id, voice)),
                 Err(e) => {
                     tracing::warn!(plugin = %id, error = %e, "plugin failed to start");
@@ -191,7 +222,7 @@ impl Shell {
             }
         }
         for (ch, id, voice) in started {
-            self.plugins.installed.insert(ch, id);
+            self.plugins.installed.insert(ch, (id, voice.tag()));
             self.send(EngineCommand::SetPlugin {
                 channel: ch,
                 voice: Some(Box::new(voice)),
@@ -222,6 +253,7 @@ impl Shell {
             Instrument::Plugin {
                 id: listing.id.clone(),
                 name: listing.name.clone(),
+                state: None,
             },
         );
         let index = self.project.channels.len();

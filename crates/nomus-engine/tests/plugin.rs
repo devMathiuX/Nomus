@@ -115,6 +115,7 @@ fn plugin_project() -> (ChannelId, RenderPlan) {
             Instrument::Plugin {
                 id: "org.nomus.test.dcgate".into(),
                 name: "DC Gate".into(),
+                state: None,
             },
         ),
         rows: vec![],

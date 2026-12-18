@@ -66,6 +66,7 @@ impl NomusApp {
                 .map(with_extension),
         };
         let Some(path) = path else { return false };
+        self.shell.capture_plugin_states();
         match nomus_project::save(&self.shell.project, &path) {
             Ok(()) => {
                 self.shell
@@ -265,6 +266,7 @@ impl NomusApp {
         let now = ctx.input(|i| i.time);
         let due = self.last_autosave + AUTOSAVE_SECONDS;
         if now >= due {
+            self.shell.capture_plugin_states();
             self.session.autosave(&self.shell.project);
             self.autosaved_revision = revision;
             self.last_autosave = now;

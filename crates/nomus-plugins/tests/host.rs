@@ -172,3 +172,95 @@ fn unknown_plugin_ids_are_reported() {
     let entry = PluginEntry::load_from_clack::<SinglePluginEntry<HalfGate>>(&c).unwrap();
     assert!(HostedPlugin::new(entry, "org.nomus.missing").is_err());
 }
+
+// --- state: a plugin that remembers one byte ---
+
+struct Memo;
+
+struct MemoMain {
+    value: std::cell::Cell<u8>,
+}
+
+impl Plugin for Memo {
+    type AudioProcessor<'a> = MemoProcessor;
+    type Shared<'a> = ();
+    type MainThread<'a> = MemoMain;
+
+    fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&()>) {
+        builder.register::<clack_extensions::state::PluginState>();
+    }
+}
+
+impl DefaultPluginFactory for Memo {
+    fn get_descriptor() -> PluginDescriptor {
+        PluginDescriptor::new("org.nomus.test.memo", "Memo").with_features([INSTRUMENT, STEREO])
+    }
+
+    fn new_shared(_host: HostSharedHandle<'_>) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn new_main_thread<'a>(
+        _host: HostMainThreadHandle<'a>,
+        _shared: &'a (),
+    ) -> Result<MemoMain, PluginError> {
+        Ok(MemoMain {
+            value: std::cell::Cell::new(1),
+        })
+    }
+}
+
+impl PluginMainThread<'_, ()> for MemoMain {}
+
+impl clack_extensions::state::PluginStateImpl for MemoMain {
+    fn save(&self, output: &mut clack_plugin::stream::OutputStream) -> Result<(), PluginError> {
+        use std::io::Write;
+        output.write_all(&[self.value.get()])?;
+        Ok(())
+    }
+
+    fn load(&self, input: &mut clack_plugin::stream::InputStream) -> Result<(), PluginError> {
+        use std::io::Read;
+        let mut b = [0u8; 1];
+        input.read_exact(&mut b)?;
+        self.value.set(b[0]);
+        Ok(())
+    }
+}
+
+struct MemoProcessor;
+
+impl<'a> PluginAudioProcessor<'a, (), MemoMain> for MemoProcessor {
+    fn activate(
+        _host: HostAudioProcessorHandle<'a>,
+        _main_thread: &MemoMain,
+        _shared: &'a (),
+        _config: PluginAudioConfiguration,
+    ) -> Result<Self, PluginError> {
+        Ok(Self)
+    }
+
+    fn process(&mut self, _: Process, _: Audio, _: Events) -> Result<ProcessStatus, PluginError> {
+        Ok(ProcessStatus::Continue)
+    }
+}
+
+#[test]
+fn plugin_state_round_trips() {
+    let c = bundle_c_path(std::path::Path::new("/plugins/memo.clap")).unwrap();
+    let entry = PluginEntry::load_from_clack::<SinglePluginEntry<Memo>>(&c).unwrap();
+    let mut a = HostedPlugin::new(entry.clone(), "org.nomus.test.memo").unwrap();
+    assert_eq!(a.save_state().unwrap(), Some(vec![1]));
+    assert!(a.load_state(&[42]).unwrap());
+    let saved = a.save_state().unwrap().unwrap();
+    assert_eq!(saved, vec![42]);
+    let mut b = HostedPlugin::new(entry, "org.nomus.test.memo").unwrap();
+    b.load_state(&saved).unwrap();
+    assert_eq!(b.save_state().unwrap(), Some(vec![42]));
+    assert!(b.load_state(&[]).is_err(), "truncated state is an error");
+
+    // Plugins without the extension report no state.
+    let mut plain = plugin();
+    assert_eq!(plain.save_state().unwrap(), None);
+    assert!(!plain.load_state(&[1]).unwrap());
+}

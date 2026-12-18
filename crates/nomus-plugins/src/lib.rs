@@ -64,6 +64,9 @@ pub enum ScanError {
         /// Underlying error.
         message: String,
     },
+    /// The plugin failed to save or load its state.
+    #[error("plugin state: {0}")]
+    State(String),
 }
 
 /// Directories searched for `.clap` bundles, in order: entries of the `CLAP_PATH`

@@ -7,9 +7,10 @@
 //! needed it goes back to the main thread and is handed to [`HostedPlugin::deactivate`].
 
 use std::ffi::CString;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use clack_extensions::state::PluginState;
 use clack_host::events::Match;
 use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent};
 use clack_host::prelude::*;
@@ -35,9 +36,15 @@ pub struct HostRequests {
 /// Host side shared between threads.
 pub struct Shared {
     requests: Arc<HostRequests>,
+    /// The plugin's state extension, if it has one (set while initializing).
+    state: OnceLock<Option<PluginState>>,
 }
 
-impl SharedHandler<'_> for Shared {
+impl<'a> SharedHandler<'a> for Shared {
+    fn initializing(&self, instance: InitializingPluginHandle<'a>) {
+        let _ = self.state.set(instance.get_extension());
+    }
+
     fn request_restart(&self) {
         self.requests.restart.store(true, Ordering::Release);
     }
@@ -105,6 +112,7 @@ impl HostedPlugin {
         let instance = PluginInstance::<NomusHost>::new(
             move |()| Shared {
                 requests: shared_requests,
+                state: OnceLock::new(),
             },
             |_| (),
             &entry,
@@ -117,6 +125,37 @@ impl HostedPlugin {
             requests,
             _entry: entry,
         })
+    }
+
+    fn state_ext(&mut self) -> Option<PluginState> {
+        self.instance
+            .access_shared_handler(|h| h.state.get().copied())
+            .flatten()
+    }
+
+    /// Saves the plugin's state. `Ok(None)` if the plugin has no state to save.
+    pub fn save_state(&mut self) -> Result<Option<Vec<u8>>, ScanError> {
+        let Some(ext) = self.state_ext() else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        ext.save(&self.instance.plugin_handle(), &mut out)
+            .map_err(|e| ScanError::State(e.to_string()))?;
+        Ok(Some(out))
+    }
+
+    /// Restores a state from [`HostedPlugin::save_state`]. Returns `false` if the plugin
+    /// cannot load state at all.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<bool, ScanError> {
+        let Some(ext) = self.state_ext() else {
+            return Ok(false);
+        };
+        ext.load(
+            &self.instance.plugin_handle(),
+            &mut std::io::Cursor::new(data),
+        )
+        .map_err(|e| ScanError::State(e.to_string()))?;
+        Ok(true)
     }
 
     /// Requests the plugin has raised.
