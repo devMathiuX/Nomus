@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18 "Open Door"
+
 ### Added
 
 - Plugin parameter automation: pick a parameter in a plugin's window (channel or mixer
@@ -119,5 +121,6 @@ All notable changes to this project are documented here. The format follows
 - "+ Add channel" menu (kick, snare, hat, synth) and "Delete channel" context menu.
 - Project format version 2 (synth parameters), with automatic migration of v1 files.
 
-[Unreleased]: https://github.com/devMathiuX/Nomus/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/devMathiuX/Nomus/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/devMathiuX/Nomus/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/devMathiuX/Nomus/releases/tag/v0.1.0
