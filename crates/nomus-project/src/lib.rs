@@ -200,6 +200,26 @@ fn v1_to_v2(text: &str) -> String {
 }
 
 /// Repairs or rejects semantically invalid data so the rest of Nomus can trust the model.
+/// Whether an automation target still exists in a project with these channels.
+fn target_exists(
+    target: nomus_core::AutomationTarget,
+    channel_ids: &[nomus_core::ChannelId],
+) -> bool {
+    use nomus_core::{AutomationTarget, PluginOwner};
+    match target {
+        AutomationTarget::ChannelVolume(id) | AutomationTarget::ChannelPan(id) => {
+            channel_ids.contains(&id)
+        }
+        AutomationTarget::MixerVolume(t) => t <= nomus_core::MIXER_INSERTS,
+        AutomationTarget::PluginParam { owner, .. } => match owner {
+            PluginOwner::Channel(id) => channel_ids.contains(&id),
+            PluginOwner::Slot { track, slot } => {
+                track <= nomus_core::MIXER_INSERTS && usize::from(slot) < nomus_core::FX_SLOTS
+            }
+        },
+    }
+}
+
 fn validate(mut p: Project) -> Result<Project, ProjectError> {
     use nomus_core::{MAX_BPM, MAX_STEPS, MIN_BPM, Step};
     let bad = |m: &str| Err(ProjectError::Parse(m.to_owned()));
@@ -282,11 +302,7 @@ fn validate(mut p: Project) -> Result<Project, ProjectError> {
         nomus_core::ClipSource::Audio { .. } => true,
         nomus_core::ClipSource::Automation { target, points } => {
             nomus_core::normalize_points(points);
-            match *target {
-                nomus_core::AutomationTarget::ChannelVolume(id)
-                | nomus_core::AutomationTarget::ChannelPan(id) => channel_ids.contains(&id),
-                nomus_core::AutomationTarget::MixerVolume(t) => t <= nomus_core::MIXER_INSERTS,
-            }
+            target_exists(*target, &channel_ids)
         }
     });
     nomus_core::normalize_clips(&mut p.playlist.clips);

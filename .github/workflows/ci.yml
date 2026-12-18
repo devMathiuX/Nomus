@@ -83,7 +83,12 @@ jobs:
           rm -rf target/criterion
           git worktree add ../base "origin/${{ github.base_ref }}"
           if [ -f ../base/crates/nomus-engine/benches/process.rs ]; then
-            (cd ../base && cargo bench -p nomus-engine --bench process -- --save-baseline main --noplot)
+            # Separate target dir: sharing one with the PR build lets cargo reuse main's
+            # artifacts for crates whose sources are older on disk than main's checkout.
+            # The baseline itself still goes to target/criterion for the comparison.
+            (cd ../base && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target-base" \
+              CRITERION_HOME="$GITHUB_WORKSPACE/target/criterion" \
+              cargo bench -p nomus-engine --bench process -- --save-baseline main --noplot)
           else
             echo "main has no benchmarks yet; skipping comparison"
           fi

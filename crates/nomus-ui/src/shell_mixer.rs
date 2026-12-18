@@ -13,14 +13,17 @@ const STRIP_W: f32 = 86.0;
 /// A track edit produced by a strip this frame.
 enum TrackChange {
     None,
-    Preview(MixerTrack),
-    Commit { from: MixerTrack, to: MixerTrack },
+    Preview(Box<MixerTrack>),
+    Commit {
+        from: Box<MixerTrack>,
+        to: Box<MixerTrack>,
+    },
 }
 
 impl TrackChange {
     fn from_knob(edit: KnobEdit, track: &MixerTrack, set: impl Fn(&mut MixerTrack, f32)) -> Self {
         let with = |v: f32| {
-            let mut t = track.clone();
+            let mut t = Box::new(track.clone());
             set(&mut t, v);
             t
         };
@@ -110,6 +113,7 @@ fn params_for(e: &Effect) -> Vec<FxParam> {
             p("DAMP", 0.0, 1.0, field!(Reverb, damping), pct),
             p("MIX", 0.0, 1.0, field!(Reverb, mix), pct),
         ],
+        Effect::Plugin { .. } => Vec::new(),
     }
 }
 
@@ -117,7 +121,7 @@ fn default_of(e: &Effect) -> Effect {
     Effect::DEFAULTS
         .into_iter()
         .find(|d| std::mem::discriminant(d) == std::mem::discriminant(e))
-        .unwrap_or(*e)
+        .unwrap_or_else(|| e.clone())
 }
 
 /// Vertical stereo peak meter.
@@ -151,12 +155,12 @@ impl Shell {
         let set = |track| Command::SetMixerTrack { index, track };
         match change {
             TrackChange::Preview(t) => {
-                let _ = set(t).apply(&mut self.project);
+                let _ = set(*t).apply(&mut self.project);
                 self.plan_dirty = true;
             }
             TrackChange::Commit { from, to } => {
-                let _ = set(from).apply(&mut self.project);
-                self.edit(set(to));
+                let _ = set(*from).apply(&mut self.project);
+                self.edit(set(*to));
             }
             TrackChange::None => {}
         }
@@ -209,6 +213,9 @@ impl Shell {
             .count();
         let mut change = TrackChange::None;
         let mut slot_action: Option<(usize, Option<Option<Effect>>)> = None;
+        let plugins_available = self.plugins_available();
+        let effect_plugins = self.effect_listings();
+        let mut scan = false;
         let mut ceiling_edit = KnobEdit::None;
         let stroke = if index == 0 {
             egui::Stroke::new(1.0, p.accent_pulse.gamma_multiply(0.5))
@@ -274,10 +281,10 @@ impl Shell {
                             .on_hover_text("Mute")
                             .clicked()
                         {
-                            let mut t = track.clone();
+                            let mut t = Box::new(track.clone());
                             t.mute = !t.mute;
                             change = TrackChange::Commit {
-                                from: track.clone(),
+                                from: Box::new(track.clone()),
                                 to: t,
                             };
                         }
@@ -287,10 +294,10 @@ impl Shell {
                                 .on_hover_text("Solo")
                                 .clicked()
                             {
-                                let mut t = track.clone();
+                                let mut t = Box::new(track.clone());
                                 t.solo = !t.solo;
                                 change = TrackChange::Commit {
-                                    from: track.clone(),
+                                    from: Box::new(track.clone()),
                                     to: t,
                                 };
                             }
@@ -299,21 +306,23 @@ impl Shell {
                     });
                     ui.add_space(4.0);
                     for (slot, effect) in track.effects.iter().enumerate() {
-                        let label = effect.map_or("—", |e| e.name());
+                        let label = effect.as_ref().map_or("—", Effect::name);
                         let color = if effect.is_some() {
                             p.text_primary
                         } else {
                             p.text_muted
                         };
                         let b = egui::Button::new(RichText::new(label).size(10.5).color(color))
-                            .min_size(vec2(STRIP_W - 4.0, 20.0))
+                            .truncate()
                             .fill(p.bg_surface);
-                        let r = ui.add(b).on_hover_text("Click: edit · right-click: change");
+                        let r = ui
+                            .add_sized(vec2(STRIP_W - 4.0, 20.0), b)
+                            .on_hover_text(format!("{label}\nClick: edit · right-click: change"));
                         if r.clicked() {
                             if effect.is_some() {
                                 self.fx_editing = Some((index, slot));
                             } else {
-                                slot_action = Some((slot, Some(Some(Effect::DEFAULTS[0]))));
+                                slot_action = Some((slot, Some(Some(Effect::DEFAULTS[0].clone()))));
                             }
                         }
                         r.context_menu(|ui| {
@@ -322,6 +331,37 @@ impl Shell {
                                     slot_action = Some((slot, Some(Some(d))));
                                     ui.close();
                                 }
+                            }
+                            if plugins_available {
+                                ui.menu_button("Plugins", |ui| match &effect_plugins {
+                                    None => {
+                                        if ui.button("Scan for plugins").clicked() {
+                                            scan = true;
+                                            ui.close();
+                                        }
+                                    }
+                                    Some(list) if list.is_empty() => {
+                                        ui.label(
+                                            RichText::new("No CLAP effects found.")
+                                                .color(p.text_muted),
+                                        );
+                                    }
+                                    Some(list) => {
+                                        for l in list {
+                                            if ui.button(&l.name).clicked() {
+                                                slot_action = Some((
+                                                    slot,
+                                                    Some(Some(Effect::Plugin {
+                                                        id: l.id.clone(),
+                                                        name: l.name.clone(),
+                                                        state: None,
+                                                    })),
+                                                ));
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
                             }
                             if effect.is_some() && ui.button("Remove").clicked() {
                                 slot_action = Some((slot, Some(None)));
@@ -340,12 +380,16 @@ impl Shell {
                 });
             });
         self.apply_track_change(index, change);
+        if scan {
+            self.scan_plugins();
+        }
         if let Some((slot, Some(effect))) = slot_action
             && let Some(mut t) = self.project.mixer.track(index).cloned()
         {
+            let open = effect.is_some();
             t.effects[slot] = effect;
             self.edit(Command::SetMixerTrack { index, track: t });
-            if effect.is_some() {
+            if open {
                 self.fx_editing = Some((index, slot));
             }
         }
@@ -371,13 +415,14 @@ impl Shell {
             self.fx_editing = None;
             return;
         };
-        let Some(effect) = track.effects.get(slot).copied().flatten() else {
+        let Some(effect) = track.effects.get(slot).cloned().flatten() else {
             self.fx_editing = None;
             return;
         };
         let p = self.palette;
         let mut open = true;
         let mut change = TrackChange::None;
+        let editor_title = format!("{} — {}", track.name, effect.name());
         egui::Window::new(format!(
             "{} — {} (slot {})",
             track.name,
@@ -389,6 +434,10 @@ impl Shell {
         .resizable(false)
         .collapsible(false)
         .show(ui.ctx(), |ui| {
+            if effect.is_plugin() {
+                self.effect_editor_controls(ui, index, slot, &editor_title);
+                return;
+            }
             ui.horizontal(|ui| {
                 for param in params_for(&effect) {
                     ui.vertical(|ui| {

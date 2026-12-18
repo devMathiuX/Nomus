@@ -534,10 +534,9 @@ impl Shell {
                         .map(|f| f.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                 ),
-                ClipSource::Automation { target, .. } => (
-                    p.text_muted,
-                    super::automation::target_name(&self.project, *target),
-                ),
+                ClipSource::Automation { target, .. } => {
+                    (p.text_muted, self.automation_name(*target))
+                }
             };
             painter.rect_filled(
                 r.translate(o),

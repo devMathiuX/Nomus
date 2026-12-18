@@ -6,7 +6,7 @@ use egui::{
 };
 use nomus_core::{
     AUTOMATION_MAX, AutomationPoint, AutomationTarget, ChannelId, Clip, ClipSource, Command,
-    PLAYLIST_TRACKS, TICKS_PER_STEP, normalize_points,
+    PLAYLIST_TRACKS, PluginOwner, TICKS_PER_STEP, normalize_points,
 };
 
 use super::Shell;
@@ -37,6 +37,29 @@ pub(super) fn target_name(project: &nomus_core::Project, target: AutomationTarge
         AutomationTarget::MixerVolume(t) => project.mixer.track(t).map_or_else(
             || format!("Insert {t} · Volume"),
             |m| format!("{} · Volume", m.name),
+        ),
+        AutomationTarget::PluginParam { owner, param } => {
+            format!("{} · Parameter {param}", owner_name(project, owner))
+        }
+    }
+}
+
+/// Human name of a plugin's place: its channel, or its mixer track and effect.
+fn owner_name(project: &nomus_core::Project, owner: PluginOwner) -> String {
+    match owner {
+        PluginOwner::Channel(id) => project
+            .channel(id)
+            .map_or_else(|| "?".to_owned(), |c| c.name.clone()),
+        PluginOwner::Slot { track, slot } => project.mixer.track(track).map_or_else(
+            || "?".to_owned(),
+            |t| {
+                let fx = t
+                    .effects
+                    .get(usize::from(slot))
+                    .and_then(Option::as_ref)
+                    .map_or("?", nomus_core::Effect::name);
+                format!("{} {fx}", t.name)
+            },
         ),
     }
 }
@@ -80,8 +103,14 @@ impl Shell {
             AutomationTarget::ChannelVolume(id) => self.project.channel(id).map(|c| c.volume),
             AutomationTarget::ChannelPan(id) => self.project.channel(id).map(|c| c.pan),
             AutomationTarget::MixerVolume(t) => self.project.mixer.track(t).map(|m| m.volume),
+            AutomationTarget::PluginParam { .. } => None,
         }
         .unwrap_or(1.0);
+        self.add_automation_clip_at(target, target.normalize(current));
+    }
+
+    /// Like [`Shell::add_automation_clip`], flat at the normalized value `value`.
+    pub(super) fn add_automation_clip_at(&mut self, target: AutomationTarget, value: f32) {
         let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
         let start = self.project.playlist.loop_region.map_or(0, |(a, _)| a);
         let length = bar * 4;
@@ -94,7 +123,7 @@ impl Shell {
                     .any(|c| c.track == *t && c.start < end && c.end() > start)
             })
             .unwrap_or(PLAYLIST_TRACKS - 1);
-        let value = (target.normalize(current) * f32::from(AUTOMATION_MAX)).round() as u16;
+        let value = (value.clamp(0.0, 1.0) * f32::from(AUTOMATION_MAX)).round() as u16;
         let mut out = clips.clone();
         out.push(Clip {
             track,
@@ -110,10 +139,20 @@ impl Shell {
         self.notify(
             format!(
                 "Automation clip for {} added to the Playlist",
-                target_name(&self.project, target)
+                self.automation_name(target)
             ),
             false,
         );
+    }
+
+    /// Human name of an automation target, with plugin parameter names when known.
+    pub(super) fn automation_name(&self, target: AutomationTarget) -> String {
+        if let AutomationTarget::PluginParam { owner, param } = target
+            && let Some(name) = self.plugins.param_names.get(&(owner, param))
+        {
+            return format!("{} · {name}", owner_name(&self.project, owner));
+        }
+        target_name(&self.project, target)
     }
 
     /// Opens the point editor for the automation clip at `(track, start)`.
@@ -178,7 +217,7 @@ impl Shell {
             return;
         };
         let p = self.palette;
-        let title = target_name(&self.project, target);
+        let title = self.automation_name(target);
         let mut open = true;
         let mut result: Option<CurveEdit> = None;
         let drag = &mut self.automation.drag;

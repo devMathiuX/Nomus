@@ -503,10 +503,10 @@ fn effect_swaps_never_allocate_on_the_audio_thread() {
     let first = RenderPlan::compile(&p, pat);
     set_insert(&mut p, |t| {
         t.effects = [
-            Some(nomus_core::Effect::DEFAULTS[0]),
-            Some(nomus_core::Effect::DEFAULTS[1]),
-            Some(nomus_core::Effect::DEFAULTS[2]),
-            Some(nomus_core::Effect::DEFAULTS[3]),
+            Some(nomus_core::Effect::DEFAULTS[0].clone()),
+            Some(nomus_core::Effect::DEFAULTS[1].clone()),
+            Some(nomus_core::Effect::DEFAULTS[2].clone()),
+            Some(nomus_core::Effect::DEFAULTS[3].clone()),
         ];
     });
     let second = RenderPlan::compile(&p, pat);

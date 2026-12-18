@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use nomus_plugins::{HostedPlugin, PluginEntry, PluginKind};
-use nomus_ui::{PluginBackend, PluginListing, PluginVoice};
+use nomus_ui::{ParamListing, PluginBackend, PluginListing, PluginVoice};
 
 /// Scans, loads and instantiates CLAP plugins.
 #[derive(Default)]
@@ -50,6 +50,7 @@ impl PluginBackend for ClapBackend {
                 self.known.insert(info.id.clone(), bundle.clone());
                 out.push(PluginListing {
                     instrument: info.kind == PluginKind::Instrument,
+                    effect: info.kind == PluginKind::Effect,
                     id: info.id,
                     name: info.name,
                     vendor: info.vendor,
@@ -94,8 +95,10 @@ impl PluginBackend for ClapBackend {
             .map_err(|e| e.to_string())?;
         let tag = self.next_tag;
         self.next_tag += 1;
+        let params = plugin.params().into_iter().map(|p| (p.id, p.min, p.max));
+        let voice = PluginVoice::new(processor, tag).with_params(params);
         self.instances.insert(tag, plugin);
-        Ok(PluginVoice::new(processor, tag))
+        Ok(voice)
     }
 
     fn save_state(&mut self, tag: u64) -> Option<Vec<u8>> {
@@ -140,6 +143,21 @@ impl PluginBackend for ClapBackend {
             .values_mut()
             .filter_map(HostedPlugin::tick)
             .min()
+    }
+
+    fn params(&mut self, tag: u64) -> Vec<ParamListing> {
+        let Some(plugin) = self.instances.get_mut(&tag) else {
+            return Vec::new();
+        };
+        plugin
+            .params()
+            .into_iter()
+            .map(|p| ParamListing {
+                id: p.id,
+                name: p.name,
+                default: ((p.default - p.min) / (p.max - p.min)) as f32,
+            })
+            .collect()
     }
 
     fn retire(&mut self, voice: PluginVoice) {

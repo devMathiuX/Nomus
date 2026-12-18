@@ -3,10 +3,15 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{RichText, Ui};
-use nomus_core::{Channel, ChannelId, Command, Instrument};
+use nomus_core::{
+    AutomationTarget, Channel, ChannelId, Command, Effect, FX_SLOTS, Instrument, PluginOwner,
+};
 use nomus_engine::{EngineCommand, OfflinePlugins, PlanVoice, PluginVoice, RenderPlan};
 
 use super::Shell;
+
+/// Effect plugins by mixer slot (track, slot): plugin id and saved state.
+type SlotPlugins = HashMap<(u8, usize), (String, Option<Vec<u8>>)>;
 
 /// A plugin the backend found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,8 +22,21 @@ pub struct PluginListing {
     pub name: String,
     /// Vendor, possibly empty.
     pub vendor: String,
-    /// `true` for instruments (the only kind Nomus can use so far).
+    /// `true` for instruments (played from the Channel Rack).
     pub instrument: bool,
+    /// `true` for audio effects (used in mixer slots).
+    pub effect: bool,
+}
+
+/// An automatable plugin parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamListing {
+    /// CLAP parameter id.
+    pub id: u32,
+    /// Display name.
+    pub name: String,
+    /// Default value, normalized `0.0..=1.0` over the parameter's range.
+    pub default: f32,
 }
 
 /// Finds and runs plugins. Implemented by the app (on top of `nomus-plugins`), so the UI
@@ -49,6 +67,11 @@ pub trait PluginBackend {
     /// Main-thread housekeeping for every instance (timers, callbacks, closed
     /// windows). Returns how soon it wants to run again, if at all.
     fn tick(&mut self) -> Option<std::time::Duration>;
+    /// The automatable parameters of instance `tag`.
+    fn params(&mut self, tag: u64) -> Vec<ParamListing> {
+        let _ = tag;
+        Vec::new()
+    }
 }
 
 /// Plugin state owned by the shell.
@@ -61,6 +84,16 @@ pub(super) struct PluginState {
     installed: HashMap<ChannelId, (String, u64)>,
     /// Instances that failed to start, not retried until the next scan.
     failed: HashSet<(ChannelId, String)>,
+    /// Plugin id and voice tag installed in the engine per mixer slot (track, slot).
+    fx_installed: HashMap<(u8, usize), (String, u64)>,
+    /// Effect plugins that failed to start, not retried until the next scan.
+    fx_failed: HashSet<((u8, usize), String)>,
+    /// Parameters per instance tag, read once.
+    params: HashMap<u64, Vec<ParamListing>>,
+    /// Parameter names by plugin and id, for automation clip titles.
+    pub(super) param_names: HashMap<(PluginOwner, u32), String>,
+    /// Parameter picked in each plugin window.
+    param_pick: HashMap<PluginOwner, usize>,
     /// Whether the browser shows plugins instead of samples.
     pub(super) showing: bool,
 }
@@ -80,6 +113,8 @@ pub struct ExportPlugins<'a> {
     backend: Option<&'a mut Box<dyn PluginBackend>>,
     /// Plugin id and state per channel of the project being exported.
     ids: HashMap<ChannelId, (String, Option<Vec<u8>>)>,
+    /// Plugin id and state per mixer slot (track, slot) of the project being exported.
+    fx_ids: SlotPlugins,
     /// Plugins that failed to start, reported once by the caller.
     pub errors: Vec<String>,
 }
@@ -89,6 +124,7 @@ impl std::fmt::Debug for ExportPlugins<'_> {
         f.debug_struct("ExportPlugins")
             .field("backend", &self.backend.is_some())
             .field("ids", &self.ids)
+            .field("fx_ids", &self.fx_ids)
             .field("errors", &self.errors)
             .finish()
     }
@@ -128,6 +164,48 @@ impl OfflinePlugins for ExportPlugins<'_> {
             backend.retire(voice);
         }
     }
+
+    fn effects(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<(usize, usize, PluginVoice)> {
+        let Some(backend) = self.backend.as_mut() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (&(track, slot), (id, state)) in &self.fx_ids {
+            let t = usize::from(track);
+            if !plan.mixer.tracks.get(t).is_some_and(|p| p.plugins[slot]) {
+                continue;
+            }
+            match backend.instantiate(id, state.as_deref(), sample_rate) {
+                Ok(v) => out.push((t, slot, v)),
+                Err(e) => {
+                    let msg = format!("Plugin {id} left out of the export: {e}");
+                    if !self.errors.contains(&msg) {
+                        self.errors.push(msg);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Every effect plugin in the project's mixer: (track, slot) to (id, state).
+fn wanted_effects(project: &nomus_core::Project) -> SlotPlugins {
+    let mut out = HashMap::new();
+    for index in 0..=nomus_core::MIXER_INSERTS {
+        let Some(track) = project.mixer.track(index) else {
+            continue;
+        };
+        for (slot, e) in track.effects.iter().enumerate().take(FX_SLOTS) {
+            if let Some(Effect::Plugin { id, state, .. }) = e {
+                out.insert(
+                    (index, slot),
+                    (id.clone(), state.as_ref().map(|s| s.0.clone())),
+                );
+            }
+        }
+    }
+    out
 }
 
 impl Shell {
@@ -146,9 +224,11 @@ impl Shell {
                 _ => None,
             })
             .collect();
+        let fx_ids = wanted_effects(&self.project);
         ExportPlugins {
             backend: self.plugins.backend.as_mut(),
             ids,
+            fx_ids,
             errors: Vec::new(),
         }
     }
@@ -164,6 +244,14 @@ impl Shell {
                 continue;
             };
             if let Instrument::Plugin { state, .. } = &mut ch.instrument
+                && let Some(bytes) = backend.save_state(*tag)
+            {
+                *state = Some(nomus_core::PluginState(bytes));
+            }
+        }
+        for (&(index, slot), (_, tag)) in &self.plugins.fx_installed {
+            if let Some(track) = self.project.mixer.track_mut(index)
+                && let Some(Some(Effect::Plugin { state, .. })) = track.effects.get_mut(slot)
                 && let Some(bytes) = backend.save_state(*tag)
             {
                 *state = Some(nomus_core::PluginState(bytes));
@@ -242,6 +330,83 @@ impl Shell {
         for e in errors {
             self.notify(e, true);
         }
+        self.sync_effect_plugins(sample_rate);
+    }
+
+    /// Like [`Shell::sync_plugins`], for effect plugins in mixer slots.
+    fn sync_effect_plugins(&mut self, sample_rate: f32) {
+        let wanted = wanted_effects(&self.project);
+        let stale: Vec<(u8, usize)> = self
+            .plugins
+            .fx_installed
+            .iter()
+            .filter(|(key, (id, _))| wanted.get(key).map(|w| &w.0) != Some(id))
+            .map(|(key, _)| *key)
+            .collect();
+        for (track, slot) in stale {
+            self.plugins.fx_installed.remove(&(track, slot));
+            self.send(EngineCommand::SetFxPlugin {
+                track: usize::from(track),
+                slot,
+                voice: None,
+            });
+        }
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return;
+        };
+        let mut started = Vec::new();
+        let mut errors = Vec::new();
+        for (key, (id, state)) in wanted {
+            if self.plugins.fx_installed.contains_key(&key)
+                || self.plugins.fx_failed.contains(&(key, id.clone()))
+            {
+                continue;
+            }
+            match backend.instantiate(&id, state.as_deref(), sample_rate) {
+                Ok(voice) => started.push((key, id, voice)),
+                Err(e) => {
+                    tracing::warn!(plugin = %id, error = %e, "effect plugin failed to start");
+                    errors.push(format!("Could not start plugin {id}: {e}"));
+                    self.plugins.fx_failed.insert((key, id));
+                }
+            }
+        }
+        for ((track, slot), id, voice) in started {
+            self.plugins
+                .fx_installed
+                .insert((track, slot), (id, voice.tag()));
+            self.send(EngineCommand::SetFxPlugin {
+                track: usize::from(track),
+                slot,
+                voice: Some(Box::new(voice)),
+            });
+        }
+        for e in errors {
+            self.notify(e, true);
+        }
+    }
+
+    /// Effect plugins found by the last scan (`None` before any scan).
+    pub(super) fn effect_listings(&self) -> Option<Vec<PluginListing>> {
+        self.plugins
+            .listing
+            .as_ref()
+            .map(|l| l.iter().filter(|l| l.effect).cloned().collect())
+    }
+
+    /// Scans for plugins now (from a mixer slot's menu).
+    pub(super) fn scan_plugins(&mut self) {
+        if let Some(backend) = self.plugins.backend.as_mut() {
+            self.plugins.listing = Some(backend.scan());
+            self.plugins.failed.clear();
+            self.plugins.fx_failed.clear();
+            self.plan_dirty = true;
+        }
+    }
+
+    /// Whether plugin hosting is available.
+    pub(super) fn plugins_available(&self) -> bool {
+        self.plugins.backend.is_some()
     }
 
     /// Runs plugin housekeeping; see [`PluginBackend::tick`].
@@ -251,21 +416,43 @@ impl Shell {
 
     /// Editor controls for the plugin channel `channel`, shown in its instrument window.
     pub(super) fn plugin_editor_controls(&mut self, ui: &mut Ui, channel: ChannelId, title: &str) {
-        let p = self.palette;
         let tag = self.plugins.installed.get(&channel).map(|(_, t)| *t);
+        self.editor_controls(ui, tag, title, PluginOwner::Channel(channel));
+    }
+
+    /// Editor controls for the effect plugin in mixer slot (`track`, `slot`).
+    pub(super) fn effect_editor_controls(
+        &mut self,
+        ui: &mut Ui,
+        track: u8,
+        slot: usize,
+        title: &str,
+    ) {
+        let tag = self
+            .plugins
+            .fx_installed
+            .get(&(track, slot))
+            .map(|(_, t)| *t);
+        let owner = PluginOwner::Slot {
+            track,
+            slot: slot as u8,
+        };
+        self.editor_controls(ui, tag, title, owner);
+    }
+
+    fn editor_controls(&mut self, ui: &mut Ui, tag: Option<u64>, title: &str, owner: PluginOwner) {
+        let p = self.palette;
         let (Some(tag), Some(backend)) = (tag, self.plugins.backend.as_mut()) else {
             ui.label(RichText::new("Plugin not running.").color(p.state_warn));
             return;
         };
+        let mut error = None;
         if !backend.has_editor(tag) {
             ui.label(
                 RichText::new("This plugin's editor cannot be shown in its own window yet.")
                     .color(p.text_muted),
             );
-            return;
-        }
-        let mut error = None;
-        if backend.editor_open(tag) {
+        } else if backend.editor_open(tag) {
             if ui.button("Close editor").clicked() {
                 backend.close_editor(tag);
             }
@@ -276,6 +463,55 @@ impl Shell {
         }
         if let Some(e) = error {
             self.notify(e, true);
+        }
+        self.param_automation_controls(ui, tag, owner);
+    }
+
+    /// Parameter picker with an "Automate" button that adds an automation clip.
+    fn param_automation_controls(&mut self, ui: &mut Ui, tag: u64, owner: PluginOwner) {
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return;
+        };
+        let params = self
+            .plugins
+            .params
+            .entry(tag)
+            .or_insert_with(|| backend.params(tag))
+            .clone();
+        if params.is_empty() {
+            return;
+        }
+        for param in &params {
+            self.plugins
+                .param_names
+                .entry((owner, param.id))
+                .or_insert_with(|| param.name.clone());
+        }
+        let pick = self.plugins.param_pick.entry(owner).or_default();
+        *pick = (*pick).min(params.len() - 1);
+        let mut add = false;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(("param_pick", owner))
+                .width(180.0)
+                .selected_text(params[*pick].name.as_str())
+                .show_ui(ui, |ui| {
+                    for (i, param) in params.iter().enumerate() {
+                        ui.selectable_value(pick, i, param.name.as_str());
+                    }
+                });
+            add = ui
+                .button("Automate")
+                .on_hover_text("Adds an automation clip for this parameter to the Playlist")
+                .clicked();
+        });
+        if add {
+            let param = &params[*pick];
+            let target = AutomationTarget::PluginParam {
+                owner,
+                param: param.id,
+            };
+            self.add_automation_clip_at(target, param.default);
         }
     }
 
@@ -330,6 +566,7 @@ impl Shell {
         {
             self.plugins.listing = Some(backend.scan());
             self.plugins.failed.clear();
+            self.plugins.fx_failed.clear();
             self.plan_dirty = true;
         }
         let Some(listing) = self.plugins.listing.clone() else {
@@ -368,7 +605,11 @@ impl Shell {
                         });
                     } else {
                         ui.label(RichText::new(l.name.as_str()).color(p.text_muted))
-                            .on_hover_text(format!("{tip}\nEffect plugins are not supported yet"));
+                            .on_hover_text(if l.effect {
+                                format!("{tip}\nEffect: add it from a mixer slot (right-click)")
+                            } else {
+                                format!("{tip}\nNot an instrument or audio effect")
+                            });
                     }
                 }
             });

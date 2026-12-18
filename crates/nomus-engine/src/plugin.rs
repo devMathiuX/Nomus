@@ -1,6 +1,6 @@
 //! Plugin instrument voices: note scheduling around a [`ClapProcessor`].
 
-use nomus_plugins::{ClapProcessor, MAX_BLOCK, NoteEvent};
+use nomus_plugins::{ClapProcessor, MAX_BLOCK, NoteEvent, ParamChange};
 
 /// Most note events one plugin voice takes per block; extra events are dropped.
 const MAX_BLOCK_EVENTS: usize = 512;
@@ -19,6 +19,10 @@ pub struct PluginVoice {
     events: Vec<NoteEvent>,
     /// Gated notes still sounding: (key, frames until the note-off, from block start).
     pending_offs: Vec<(u8, u64)>,
+    /// Automatable parameters: (id, min, max, last value sent or NaN).
+    params: Vec<(u32, f64, f64, f64)>,
+    /// Parameter changes for the coming block (at most one per parameter).
+    changes: Vec<ParamChange>,
 }
 
 impl PluginVoice {
@@ -33,6 +37,43 @@ impl PluginVoice {
             right: vec![0.0; MAX_BLOCK],
             events: Vec::with_capacity(MAX_BLOCK_EVENTS),
             pending_offs: Vec::with_capacity(MAX_PENDING_OFFS),
+            params: Vec::new(),
+            changes: Vec::new(),
+        }
+    }
+
+    /// Declares the plugin's automatable parameters as (id, min, max), so automation can
+    /// reach them. Allocates; call off the audio thread.
+    #[must_use]
+    pub fn with_params(mut self, params: impl IntoIterator<Item = (u32, f64, f64)>) -> Self {
+        self.params = params
+            .into_iter()
+            .map(|(id, min, max)| (id, min, max, f64::NAN))
+            .collect();
+        self.changes = Vec::with_capacity(self.params.len());
+        self
+    }
+
+    /// Moves parameter `id` to the normalized value `value` (`0.0..=1.0` over its range)
+    /// at the start of the coming block. Unknown parameters and unchanged values are
+    /// ignored. Real-time safe.
+    pub(crate) fn set_param(&mut self, id: u32, value: f32) {
+        let Some(p) = self.params.iter_mut().find(|p| p.0 == id) else {
+            return;
+        };
+        let plain = p.1 + (p.2 - p.1) * f64::from(value.clamp(0.0, 1.0));
+        if plain == p.3 {
+            return;
+        }
+        p.3 = plain;
+        if let Some(c) = self.changes.iter_mut().find(|c| c.id == id) {
+            c.value = plain;
+        } else if self.changes.len() < self.changes.capacity() {
+            self.changes.push(ParamChange {
+                frame: 0,
+                id,
+                value: plain,
+            });
         }
     }
 
@@ -103,8 +144,20 @@ impl PluginVoice {
         let (l, r) = (&mut self.left[..frames], &mut self.right[..frames]);
         l.fill(0.0);
         r.fill(0.0);
-        self.processor.process(l, r, &self.events);
+        self.processor
+            .process_with(l, r, &self.events, &self.changes);
         self.events.clear();
+        self.changes.clear();
+    }
+
+    /// Runs the plugin as an effect: `left`/`right` (at most [`MAX_BLOCK`] frames) hold
+    /// the input and receive the output. Real-time safe.
+    pub(crate) fn process_effect(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let n = left.len().min(right.len()).min(MAX_BLOCK);
+        self.processor
+            .process_with(&mut left[..n], &mut right[..n], &self.events, &self.changes);
+        self.events.clear();
+        self.changes.clear();
     }
 
     /// Output frame `i` of the last render.

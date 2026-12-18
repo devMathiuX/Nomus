@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use clack_extensions::gui::{HostGui, PluginGui};
+use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 use clack_extensions::state::PluginState;
 use clack_extensions::timer::{HostTimer, PluginTimer};
 use clack_host::events::Match;
-use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent};
+use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent, ParamValueEvent};
 use clack_host::prelude::*;
 
 use crate::ScanError;
@@ -52,6 +53,8 @@ pub struct Shared {
     pub(crate) gui: OnceLock<Option<PluginGui>>,
     /// The plugin's timer extension, if it has one.
     pub(crate) timer: OnceLock<Option<PluginTimer>>,
+    /// The plugin's params extension, if it has one.
+    pub(crate) params: OnceLock<Option<PluginParams>>,
     /// The plugin reported that the user closed its editor window.
     pub(crate) editor_closed: AtomicBool,
 }
@@ -61,6 +64,7 @@ impl<'a> SharedHandler<'a> for Shared {
         let _ = self.state.set(instance.get_extension());
         let _ = self.gui.set(instance.get_extension());
         let _ = self.timer.set(instance.get_extension());
+        let _ = self.params.set(instance.get_extension());
     }
 
     fn request_restart(&self) {
@@ -98,6 +102,32 @@ pub struct NoteEvent {
     pub key: u8,
     /// Velocity `0.0..=1.0`; `0.0` is a note-off.
     pub velocity: f32,
+}
+
+/// A parameter value change for [`ClapProcessor::process_with`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParamChange {
+    /// Frame offset inside the block.
+    pub frame: u32,
+    /// CLAP parameter id.
+    pub id: u32,
+    /// New plain value (within the parameter's range).
+    pub value: f64,
+}
+
+/// An automatable parameter of a plugin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamInfo {
+    /// CLAP parameter id.
+    pub id: u32,
+    /// Display name (with its module path, if any, e.g. `Filter/Cutoff`).
+    pub name: String,
+    /// Lowest plain value.
+    pub min: f64,
+    /// Highest plain value.
+    pub max: f64,
+    /// Default plain value.
+    pub default: f64,
 }
 
 /// A plugin instance, owned by the main thread.
@@ -138,6 +168,7 @@ impl HostedPlugin {
                 state: OnceLock::new(),
                 gui: OnceLock::new(),
                 timer: OnceLock::new(),
+                params: OnceLock::new(),
                 editor_closed: AtomicBool::new(false),
             },
             |_| MainThread::default(),
@@ -191,6 +222,47 @@ impl HostedPlugin {
         )
         .map_err(|e| ScanError::State(e.to_string()))?;
         Ok(true)
+    }
+
+    /// The plugin's automatable, visible, writable parameters.
+    pub fn params(&mut self) -> Vec<ParamInfo> {
+        let Some(ext) = self.shared(|h| h.params.get().copied().flatten()) else {
+            return Vec::new();
+        };
+        let handle = self.instance.plugin_handle();
+        let mut out = Vec::new();
+        let mut buffer = ParamInfoBuffer::new();
+        for i in 0..ext.count(&handle) {
+            let Some(info) = ext.get_info(&handle, i, &mut buffer) else {
+                continue;
+            };
+            if !info.flags.contains(ParamInfoFlags::IS_AUTOMATABLE)
+                || info
+                    .flags
+                    .intersects(ParamInfoFlags::IS_HIDDEN | ParamInfoFlags::IS_READONLY)
+                || !(info.min_value.is_finite() && info.max_value.is_finite())
+                || info.max_value <= info.min_value
+            {
+                continue;
+            }
+            let text = |b: &[u8]| {
+                let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+                String::from_utf8_lossy(&b[..end]).trim().to_owned()
+            };
+            let (module, name) = (text(info.module), text(info.name));
+            out.push(ParamInfo {
+                id: info.id.get(),
+                name: if module.is_empty() {
+                    name
+                } else {
+                    format!("{module}/{name}")
+                },
+                min: info.min_value,
+                max: info.max_value,
+                default: info.default_value.clamp(info.min_value, info.max_value),
+            });
+        }
+        out
     }
 
     /// Requests the plugin has raised.
@@ -256,27 +328,58 @@ impl ClapProcessor {
     /// are split. Real-time safe (no allocation) as long as at most 256 notes arrive per
     /// [`MAX_BLOCK`] frames. A plugin that fails leaves the block silent.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32], notes: &[NoteEvent]) {
+        self.process_with(left, right, notes, &[]);
+    }
+
+    /// Like [`ClapProcessor::process`], with parameter changes (sorted by frame) sent
+    /// before the notes of the same frame.
+    pub fn process_with(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        notes: &[NoteEvent],
+        params: &[ParamChange],
+    ) {
         let frames = left.len().min(right.len());
         let mut start = 0;
         let mut next_note = 0;
+        let mut next_param = 0;
         while start < frames {
             let n = (frames - start).min(MAX_BLOCK);
             let end = start + n;
             self.events.clear();
-            while let Some(e) = notes.get(next_note) {
-                let at = e.frame as usize;
-                if at >= end {
-                    break;
+            // Merge both lists in frame order (CLAP wants sorted events); parameter
+            // changes go first on equal frames.
+            loop {
+                let param = params.get(next_param).filter(|p| (p.frame as usize) < end);
+                let note = notes.get(next_note).filter(|e| (e.frame as usize) < end);
+                match (param, note) {
+                    (Some(p), n) if n.is_none_or(|e| p.frame <= e.frame) => {
+                        let offset = (p.frame as usize).saturating_sub(start) as u32;
+                        self.events.push(&ParamValueEvent::new(
+                            offset,
+                            ClapId::new(p.id),
+                            Pckn::match_all(),
+                            p.value,
+                        ));
+                        next_param += 1;
+                    }
+                    (_, Some(e)) => {
+                        let offset = (e.frame as usize).saturating_sub(start) as u32;
+                        let pckn = Pckn::new(0u16, 0u16, u16::from(e.key.min(127)), Match::All);
+                        if e.velocity > 0.0 {
+                            self.events.push(&NoteOnEvent::new(
+                                offset,
+                                pckn,
+                                f64::from(e.velocity),
+                            ));
+                        } else {
+                            self.events.push(&NoteOffEvent::new(offset, pckn, 0.0));
+                        }
+                        next_note += 1;
+                    }
+                    _ => break,
                 }
-                let offset = at.saturating_sub(start) as u32;
-                let pckn = Pckn::new(0u16, 0u16, u16::from(e.key.min(127)), Match::All);
-                if e.velocity > 0.0 {
-                    self.events
-                        .push(&NoteOnEvent::new(offset, pckn, f64::from(e.velocity)));
-                } else {
-                    self.events.push(&NoteOffEvent::new(offset, pckn, 0.0));
-                }
-                next_note += 1;
             }
             let ok = self.run(&mut left[start..end], &mut right[start..end]);
             if !ok {

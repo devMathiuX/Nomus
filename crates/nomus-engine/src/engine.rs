@@ -9,7 +9,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
-use crate::plan::{LaneTarget, MAX_CHANNELS, MIXER_TRACKS, PlanVoice, RenderPlan};
+use crate::plan::{LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanVoice, RenderPlan};
 use crate::plugin::PluginVoice;
 
 /// Messages from the UI thread to the audio thread.
@@ -60,6 +60,17 @@ pub enum EngineCommand {
         /// Channel the voice belongs to.
         channel: ChannelId,
         /// The voice (with an activated processor), or `None`.
+        voice: Option<Box<PluginVoice>>,
+    },
+    /// Install (or remove, with `None`) the effect plugin of a mixer slot whose plan
+    /// entry is a plugin ([`PlanTrack::plugins`]). The replaced voice comes back as
+    /// [`Garbage::Plugin`]. At most [`MAX_FX_PLUGINS`] are installed at once.
+    SetFxPlugin {
+        /// Mixer track (`0` = master).
+        track: usize,
+        /// Slot `0..FX_SLOTS`.
+        slot: usize,
+        /// The plugin (with an activated processor), or `None`.
         voice: Option<Box<PluginVoice>>,
     },
 }
@@ -134,6 +145,8 @@ const GARBAGE_CAPACITY: usize = 64;
 const MASTER_GAIN: f32 = 0.7;
 /// Most plugin voices installed at once.
 pub const MAX_PLUGINS: usize = 64;
+/// Most effect plugins installed at once.
+pub const MAX_FX_PLUGINS: usize = 64;
 /// Most note triggers scheduled in one block (more are dropped).
 const MAX_TRIGGERS: usize = 8192;
 /// [`Trigger::channel`] value of a metronome click (`key` = 1 for an accent).
@@ -310,6 +323,11 @@ pub struct Engine {
     limiter: EffectUnit,
     /// Installed plugin voices by channel (capacity [`MAX_PLUGINS`], never grows).
     plugins: Vec<(ChannelId, Box<PluginVoice>)>,
+    /// Installed effect plugins by mixer slot (`track * FX_SLOTS + slot`; capacity
+    /// [`MAX_FX_PLUGINS`], never grows).
+    fx_plugins: Vec<(usize, Box<PluginVoice>)>,
+    /// Per mixer track, the left and right signal of the current block.
+    bus: Vec<[Vec<f32>; 2]>,
     /// Built-in voice triggers of the current block, in frame order.
     triggers: Vec<Trigger>,
 }
@@ -407,6 +425,33 @@ impl FxSync {
     }
 }
 
+/// Replaces the plugin voice stored under `key` in `list` (capacity-bound, never grows)
+/// with `voice`. The replaced voice, and `voice` itself when the list is full, go back to
+/// the UI thread as garbage. Real-time safe.
+fn install<K: PartialEq>(
+    list: &mut Vec<(K, Box<PluginVoice>)>,
+    garbage: &mut Producer<Garbage>,
+    key: K,
+    voice: Option<Box<PluginVoice>>,
+) {
+    let old = list
+        .iter()
+        .position(|(k, _)| *k == key)
+        .map(|i| list.swap_remove(i).1);
+    let rejected = match voice {
+        Some(v) if list.len() < list.capacity() => {
+            list.push((key, v));
+            None
+        }
+        other => other,
+    };
+    for g in old.into_iter().chain(rejected) {
+        if let Err(rtrb::PushError::Full(g)) = garbage.push(Garbage::Plugin(g)) {
+            std::mem::forget(g);
+        }
+    }
+}
+
 fn swing_offset(step: u64, swing: f32) -> f64 {
     if step % 2 == 1 {
         f64::from(swing.clamp(0.0, 1.0)) * 0.5
@@ -450,6 +495,10 @@ impl Engine {
                 .collect(),
             limiter: EffectUnit::new(EffectParams::Limiter { ceiling_db: -0.3 }, sample_rate),
             plugins: Vec::with_capacity(MAX_PLUGINS),
+            fx_plugins: Vec::with_capacity(MAX_FX_PLUGINS),
+            bus: (0..MIXER_TRACKS)
+                .map(|_| [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]])
+                .collect(),
             triggers: Vec::with_capacity(MAX_TRIGGERS),
         };
         (
@@ -548,19 +597,26 @@ impl Engine {
         });
     }
 
-    /// Runs one mixer track's effect chain on a frame. A slot plays only when its unit
-    /// matches the plan's effect kind (they can briefly differ while a swap is in flight).
-    #[inline]
-    fn run_chain(&mut self, track: usize, mut l: f32, mut r: f32) -> (f32, f32) {
-        let params = &self.plan.mixer.tracks[track].effects;
-        for (unit, p) in self.fx[track].iter_mut().zip(params) {
-            if let (Some(u), Some(p)) = (unit, p)
+    /// Runs one mixer track's effect chain over a block, in place. A built-in slot plays
+    /// only when its unit matches the plan's effect kind (they can briefly differ while a
+    /// swap is in flight); a plugin slot plays when the plan says it holds a plugin and
+    /// one is installed.
+    fn run_chain(&mut self, track: usize, left: &mut [f32], right: &mut [f32]) {
+        let plan = &self.plan.mixer.tracks[track];
+        for slot in 0..FX_SLOTS {
+            if plan.plugins[slot] {
+                let key = track * FX_SLOTS + slot;
+                if let Some((_, p)) = self.fx_plugins.iter_mut().find(|(k, _)| *k == key) {
+                    p.process_effect(left, right);
+                }
+            } else if let (Some(u), Some(p)) = (&mut self.fx[track][slot], &plan.effects[slot])
                 && u.params().same_kind(p)
             {
-                (l, r) = u.process(l, r);
+                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                    (*l, *r) = u.process(*l, *r);
+                }
             }
         }
-        (l, r)
     }
 
     /// Whether the transport is running.
@@ -631,24 +687,17 @@ impl Engine {
                     self.apply_mixer_params();
                 }
                 EngineCommand::SetPlugin { channel, voice } => {
-                    let old = self
-                        .plugins
-                        .iter()
-                        .position(|(c, _)| *c == channel)
-                        .map(|i| self.plugins.swap_remove(i).1);
-                    let rejected = match voice {
-                        Some(v) if self.plugins.len() < self.plugins.capacity() => {
-                            self.plugins.push((channel, v));
-                            None
-                        }
-                        other => other,
+                    install(&mut self.plugins, &mut self.garbage, channel, voice);
+                }
+                EngineCommand::SetFxPlugin { track, slot, voice } => {
+                    // Out-of-range slots get a key no plan slot uses: the voice is
+                    // installed but never runs, and comes back when replaced.
+                    let key = if track < MIXER_TRACKS && slot < FX_SLOTS {
+                        track * FX_SLOTS + slot
+                    } else {
+                        usize::MAX
                     };
-                    for g in old.into_iter().chain(rejected) {
-                        if let Err(rtrb::PushError::Full(g)) = self.garbage.push(Garbage::Plugin(g))
-                        {
-                            std::mem::forget(g);
-                        }
-                    }
+                    install(&mut self.fx_plugins, &mut self.garbage, key, voice);
                 }
                 EngineCommand::Preview(sample) => {
                     let play = sample.is_some();
@@ -805,6 +854,24 @@ impl Engine {
                 }
             }
         }
+        for param in &plan.params {
+            let value = param.value(tick);
+            let voice = match param.owner {
+                ParamOwner::Channel(id) => self
+                    .plugins
+                    .iter_mut()
+                    .find(|(c, _)| *c == id)
+                    .map(|(_, v)| v),
+                ParamOwner::Slot(key) => self
+                    .fx_plugins
+                    .iter_mut()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v),
+            };
+            if let Some(v) = voice {
+                v.set_param(param.param, value);
+            }
+        }
     }
 
     /// Advances the transport over `frames` frames, collecting the notes that start in
@@ -845,7 +912,7 @@ impl Engine {
         peaks: &mut [[f32; 2]; MIXER_TRACKS],
     ) {
         let frames = left.len().min(right.len());
-        if self.playing && !self.plan.automation.is_empty() {
+        if self.playing && !(self.plan.automation.is_empty() && self.plan.params.is_empty()) {
             self.apply_automation();
         }
         self.schedule_block(frames, steps_per_sample);
@@ -853,12 +920,19 @@ impl Engine {
             p.render(frames);
         }
         let has_fx: [bool; MIXER_TRACKS] = std::array::from_fn(|t| {
-            self.plan.mixer.tracks[t]
-                .effects
-                .iter()
-                .any(Option::is_some)
+            let track = &self.plan.mixer.tracks[t];
+            track.effects.iter().any(Option::is_some) || track.plugins.iter().any(|p| *p)
         });
+        // Taken out of `self` (no allocation) so the chains can borrow the engine.
+        let mut bus = std::mem::take(&mut self.bus);
+        for [l, r] in &mut bus {
+            l[..frames].fill(0.0);
+            r[..frames].fill(0.0);
+        }
+        let mut heard = [false; MIXER_TRACKS];
         let mut next = 0;
+        // `i` indexes the triggers, the plugin outputs and every bus at once.
+        #[allow(clippy::needless_range_loop)]
         for i in 0..frames {
             while let Some(t) = self.triggers.get(next)
                 && t.frame as usize <= i
@@ -870,7 +944,6 @@ impl Engine {
                 }
                 next += 1;
             }
-            let mut acc = [[0.0f32; 2]; MIXER_TRACKS];
             for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
                 let (vl, vr) = if let PlanVoice::Plugin(id) = ch.voice {
                     self.plugins
@@ -880,36 +953,50 @@ impl Engine {
                 } else {
                     voice.next_frame()
                 };
-                let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
-                acc[t][0] += vl * ch.gain_l;
-                acc[t][1] += vr * ch.gain_r;
-            }
-            for t in 1..MIXER_TRACKS {
-                let [il, ir] = acc[t];
-                if !has_fx[t] && il == 0.0 && ir == 0.0 {
+                if vl == 0.0 && vr == 0.0 {
                     continue;
                 }
-                let (fl, fr) = self.run_chain(t, il, ir);
-                let track = &self.plan.mixer.tracks[t];
-                let (ol, or) = (fl * track.gain_l, fr * track.gain_r);
+                let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
+                heard[t] = true;
+                bus[t][0][i] += vl * ch.gain_l;
+                bus[t][1][i] += vr * ch.gain_r;
+            }
+        }
+        let (master, inserts) = bus.split_at_mut(1);
+        let [ml, mr] = &mut master[0];
+        for (k, [il, ir]) in inserts.iter_mut().enumerate() {
+            let t = k + 1;
+            if !has_fx[t] && !heard[t] {
+                continue;
+            }
+            let (il, ir) = (&mut il[..frames], &mut ir[..frames]);
+            self.run_chain(t, il, ir);
+            let track = &self.plan.mixer.tracks[t];
+            let (gl, gr) = (track.gain_l, track.gain_r);
+            for i in 0..frames {
+                let (ol, or) = (il[i] * gl, ir[i] * gr);
                 peaks[t][0] = peaks[t][0].max(ol.abs());
                 peaks[t][1] = peaks[t][1].max(or.abs());
-                acc[0][0] += ol;
-                acc[0][1] += or;
+                ml[i] += ol;
+                mr[i] += or;
             }
-            let (ml, mr) = self.run_chain(0, acc[0][0], acc[0][1]);
-            let master = &self.plan.mixer.tracks[0];
+        }
+        let (ml, mr) = (&mut ml[..frames], &mut mr[..frames]);
+        self.run_chain(0, ml, mr);
+        let master = self.plan.mixer.tracks[0];
+        for i in 0..frames {
             let c = self.click.next_sample();
             let (pl, pr) = self.preview.next_frame();
             let (l, r) = self.limiter.process(
-                (ml * master.gain_l + c + pl) * MASTER_GAIN,
-                (mr * master.gain_r + c + pr) * MASTER_GAIN,
+                (ml[i] * master.gain_l + c + pl) * MASTER_GAIN,
+                (mr[i] * master.gain_r + c + pr) * MASTER_GAIN,
             );
             peaks[0][0] = peaks[0][0].max(l.abs());
             peaks[0][1] = peaks[0][1].max(r.abs());
             left[i] = l;
             right[i] = r;
         }
+        self.bus = bus;
     }
 }
 
@@ -942,6 +1029,12 @@ pub trait OfflinePlugins {
     fn voices(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<(ChannelId, PluginVoice)>;
     /// Takes back a voice after the render (deactivate its instance).
     fn retire(&mut self, voice: PluginVoice);
+    /// One new, activated instance for each effect-plugin slot of `plan` that can be
+    /// rendered, as (mixer track, slot, plugin). None by default.
+    fn effects(&mut self, plan: &RenderPlan, sample_rate: f32) -> Vec<(usize, usize, PluginVoice)> {
+        let _ = (plan, sample_rate);
+        Vec::new()
+    }
 }
 
 /// [`OfflinePlugins`] for renders without plugins: plugin channels stay silent.
@@ -967,8 +1060,22 @@ pub fn render_offline_with(
     plugins: &mut dyn OfflinePlugins,
 ) -> (Vec<f32>, Vec<f32>) {
     let voices = plugins.voices(&plan, sample_rate);
+    let effects = plugins.effects(&plan, sample_rate);
     let (mut engine, mut handle) = Engine::new(sample_rate);
     engine.stop_at_step = steps;
+    let mut slots = Vec::with_capacity(effects.len());
+    for (track, slot, voice) in effects {
+        slots.push((track, slot));
+        if let Err(EngineCommand::SetFxPlugin {
+            voice: Some(voice), ..
+        }) = handle.send(EngineCommand::SetFxPlugin {
+            track,
+            slot,
+            voice: Some(Box::new(voice)),
+        }) {
+            plugins.retire(*voice);
+        }
+    }
     let mut channels = Vec::with_capacity(voices.len());
     for (channel, voice) in voices {
         channels.push(channel);
@@ -988,6 +1095,17 @@ pub fn render_offline_with(
             voice: None,
         });
         // Let the engine take the command and return the voice.
+        engine.process(&mut [], &mut []);
+        for v in handle.take_retired_plugins() {
+            plugins.retire(v);
+        }
+    }
+    for (track, slot) in slots {
+        let _ = handle.send(EngineCommand::SetFxPlugin {
+            track,
+            slot,
+            voice: None,
+        });
         engine.process(&mut [], &mut []);
         for v in handle.take_retired_plugins() {
             plugins.retire(v);

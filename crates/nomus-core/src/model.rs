@@ -255,8 +255,9 @@ pub const MIXER_INSERTS: u8 = 16;
 /// Effect slots per mixer track.
 pub const FX_SLOTS: usize = 4;
 
-/// A built-in effect and its settings, as stored in the project.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// An effect slot's content and settings, as stored in the project: a built-in effect or
+/// a CLAP effect plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Effect {
     /// 3-band EQ: low shelf 200 Hz, peak 1 kHz, high shelf 5 kHz; gains in dB (±18).
     Eq3 {
@@ -298,6 +299,16 @@ pub enum Effect {
         /// Wet/dry mix.
         mix: f32,
     },
+    /// An external CLAP audio-effect plugin.
+    Plugin {
+        /// CLAP plugin id.
+        id: String,
+        /// Display name, kept so the project reads well when the plugin is missing.
+        name: String,
+        /// The plugin's saved state (opaque bytes), captured when the project is saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<PluginState>,
+    },
 }
 
 impl Effect {
@@ -328,13 +339,19 @@ impl Effect {
     ];
 
     /// Display name.
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::Eq3 { .. } => "EQ",
             Self::Compressor { .. } => "Compressor",
             Self::Delay { .. } => "Delay",
             Self::Reverb { .. } => "Reverb",
+            Self::Plugin { name, .. } => name,
         }
+    }
+
+    /// Whether this is a CLAP plugin.
+    pub fn is_plugin(&self) -> bool {
+        matches!(self, Self::Plugin { .. })
     }
 
     /// Replaces NaN/infinite values with defaults and clamps to valid ranges.
@@ -378,6 +395,7 @@ impl Effect {
                 damping: f(damping, 0.0, 1.0, 0.4),
                 mix: f(mix, 0.0, 1.0, 0.25),
             },
+            plugin @ Self::Plugin { .. } => plugin,
         }
     }
 }
@@ -408,7 +426,7 @@ impl MixerTrack {
             pan: 0.0,
             mute: false,
             solo: false,
-            effects: [None; FX_SLOTS],
+            effects: [const { None }; FX_SLOTS],
         }
     }
 
@@ -426,7 +444,7 @@ impl MixerTrack {
             0.0
         };
         for e in self.effects.iter_mut().flatten() {
-            *e = e.sanitized();
+            *e = e.clone().sanitized();
         }
         self
     }
@@ -583,6 +601,27 @@ pub enum AutomationTarget {
     ChannelPan(ChannelId),
     /// A mixer track's volume (`0` = master).
     MixerVolume(u8),
+    /// A CLAP plugin parameter, over the parameter's whole range.
+    PluginParam {
+        /// The plugin.
+        owner: PluginOwner,
+        /// CLAP parameter id.
+        param: u32,
+    },
+}
+
+/// Where a plugin lives: a plugin channel or an effect slot of the mixer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PluginOwner {
+    /// The instrument of a plugin channel.
+    Channel(ChannelId),
+    /// The effect in a mixer slot.
+    Slot {
+        /// Mixer track (`0` = master).
+        track: u8,
+        /// Slot `0..FX_SLOTS`.
+        slot: u8,
+    },
 }
 
 impl AutomationTarget {
@@ -592,6 +631,7 @@ impl AutomationTarget {
         match self {
             Self::ChannelVolume(_) | Self::MixerVolume(_) => n * 1.25,
             Self::ChannelPan(_) => n * 2.0 - 1.0,
+            Self::PluginParam { .. } => n,
         }
     }
 
@@ -600,6 +640,7 @@ impl AutomationTarget {
         match self {
             Self::ChannelVolume(_) | Self::MixerVolume(_) => value / 1.25,
             Self::ChannelPan(_) => f32::midpoint(value, 1.0),
+            Self::PluginParam { .. } => value,
         }
         .clamp(0.0, 1.0)
     }
