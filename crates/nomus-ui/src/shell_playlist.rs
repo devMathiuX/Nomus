@@ -91,7 +91,7 @@ impl Shell {
         }
     }
 
-    fn set_song_mode(&mut self, song: bool) {
+    pub(super) fn set_song_mode(&mut self, song: bool) {
         if song != self.song_mode {
             self.song_mode = song;
             self.plan_dirty = true;

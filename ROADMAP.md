@@ -42,7 +42,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 - [ ] Sidechain routing, send buses
 - [ ] Pattern variations
-- [ ] Command palette (`Ctrl/Cmd+K`), customizable shortcuts
+- [ ] Command palette (`Ctrl/Cmd+K`), customizable shortcuts — palette done
 - [ ] Light theme polish
 - [ ] MIDI file import/export
 
