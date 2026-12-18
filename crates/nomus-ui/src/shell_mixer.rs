@@ -1,8 +1,9 @@
 //! The Mixer: master and insert strips with volume, pan, mute/solo, peak meters and four
-//! effect slots, plus the effect editor window and channel routing.
+//! effect slots, sends to buses, plus the effect editor window (with compressor
+//! sidechain) and channel routing.
 
 use egui::{CornerRadius, Rect, RichText, Sense, Ui, pos2, vec2};
-use nomus_core::{ChannelId, Command, Effect, MIXER_INSERTS, MixerTrack};
+use nomus_core::{ChannelId, Command, Effect, MAX_SENDS, MIXER_INSERTS, MixerTrack, TrackSend};
 
 use super::Shell;
 use crate::theme::Palette;
@@ -21,6 +22,16 @@ enum TrackChange {
 }
 
 impl TrackChange {
+    /// A one-step edit from `track` to `track` changed by `f`.
+    fn commit(track: &MixerTrack, f: impl FnOnce(&mut MixerTrack)) -> Self {
+        let mut to = Box::new(track.clone());
+        f(&mut to);
+        Self::Commit {
+            from: Box::new(track.clone()),
+            to,
+        }
+    }
+
     fn from_knob(edit: KnobEdit, track: &MixerTrack, set: impl Fn(&mut MixerTrack, f32)) -> Self {
         let with = |v: f32| {
             let mut t = Box::new(track.clone());
@@ -369,6 +380,12 @@ impl Shell {
                             }
                         });
                     }
+                    if index > 0 {
+                        let c = send_controls(ui, &p, index, &track);
+                        if !matches!(c, TrackChange::None) {
+                            change = c;
+                        }
+                    }
                     if index == 0 {
                         ui.add_space(4.0);
                         let c = self.project.mixer.limiter_ceiling_db;
@@ -468,12 +485,113 @@ impl Shell {
                     });
                 }
             });
+            if let Effect::Compressor { sidechain, .. } = effect
+                && index > 1
+            {
+                let c = sidechain_picker(ui, &p, index, slot, sidechain, &track);
+                if !matches!(c, TrackChange::None) {
+                    change = c;
+                }
+            }
         });
         self.apply_track_change(index, change);
         if !open {
             self.fx_editing = None;
         }
     }
+}
+
+/// The SENDS block of insert `index`: one level knob per send (right-click removes it)
+/// and a menu that adds a send to a higher-numbered insert.
+fn send_controls(ui: &mut Ui, p: &Palette, index: u8, track: &MixerTrack) -> TrackChange {
+    let mut change = TrackChange::None;
+    ui.add_space(4.0);
+    ui.label(RichText::new("SENDS").size(9.0).color(p.text_muted));
+    for (k, send) in track.sends.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let (r, e) = widgets::knob(ui, p, send.level, 0.0..=1.0, 0.5, 18.0);
+            let r = r.on_hover_text(format!(
+                "Send to {}: {:.0}%\nRight-click: remove",
+                route_label(send.to),
+                send.level * 100.0
+            ));
+            if !matches!(e, KnobEdit::None) {
+                change = TrackChange::from_knob(e, track, |t, v| t.sends[k].level = v);
+            }
+            r.context_menu(|ui| {
+                if ui.button("Remove send").clicked() {
+                    change = TrackChange::commit(track, |t| {
+                        t.sends.remove(k);
+                    });
+                    ui.close();
+                }
+            });
+            ui.label(
+                RichText::new(format!("Ins {}", send.to))
+                    .size(10.0)
+                    .monospace()
+                    .color(p.text_primary),
+            );
+        });
+    }
+    let free: Vec<u8> = (index + 1..=MIXER_INSERTS)
+        .filter(|to| !track.sends.iter().any(|s| s.to == *to))
+        .collect();
+    if track.sends.len() < MAX_SENDS && !free.is_empty() {
+        ui.menu_button(RichText::new("+ Send").size(10.0), |ui| {
+            for to in free {
+                if ui.button(route_label(to)).clicked() {
+                    change = TrackChange::commit(track, |t| {
+                        t.sends.push(TrackSend { to, level: 0.5 });
+                    });
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Send this insert to a bus (a higher-numbered insert)");
+    }
+    change
+}
+
+/// Sidechain source picker for the compressor in `slot` of insert `index`: off or any
+/// lower-numbered insert.
+fn sidechain_picker(
+    ui: &mut Ui,
+    p: &Palette,
+    index: u8,
+    slot: usize,
+    current: Option<u8>,
+    track: &MixerTrack,
+) -> TrackChange {
+    let mut change = TrackChange::None;
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("SIDECHAIN").size(9.5).color(p.text_muted));
+        let mut chosen = current;
+        egui::ComboBox::from_id_salt(("sidechain", index, slot))
+            .selected_text(current.map_or_else(|| "Off".to_owned(), route_label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, "Off");
+                for k in 1..index {
+                    ui.selectable_value(&mut chosen, Some(k), route_label(k));
+                }
+            })
+            .response
+            .on_hover_text(
+                "Duck this track by another insert's signal (taken after its effects, \
+                 before its fader, so a muted key track still works)",
+            );
+        if chosen != current {
+            change = TrackChange::commit(track, |t| {
+                if let Some(Effect::Compressor { sidechain, .. }) = t.effects[slot].as_mut() {
+                    *sidechain = chosen;
+                }
+            });
+        }
+    });
+    change
 }
 
 /// "Master" or "Insert N".

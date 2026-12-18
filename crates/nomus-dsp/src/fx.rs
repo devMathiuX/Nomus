@@ -202,7 +202,13 @@ impl Compressor {
 
     #[inline]
     fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let level = gain_to_db(l.abs().max(r.abs()));
+        self.process_keyed(l, r, l, r)
+    }
+
+    /// Compresses `l`/`r` by the level of the key signal `kl`/`kr`.
+    #[inline]
+    fn process_keyed(&mut self, l: f32, r: f32, kl: f32, kr: f32) -> (f32, f32) {
+        let level = gain_to_db(kl.abs().max(kr.abs()));
         let target = -(level - self.threshold_db).max(0.0) * self.slope;
         let coef = if target < self.reduction {
             self.attack
@@ -503,6 +509,16 @@ impl EffectUnit {
             State::Limiter(m) => m.process(l, r),
         }
     }
+
+    /// Processes one stereo frame with a sidechain key. Only a compressor listens to the
+    /// key (its gain reduction follows the key's level); every other effect ignores it.
+    #[inline]
+    pub fn process_keyed(&mut self, l: f32, r: f32, kl: f32, kr: f32) -> (f32, f32) {
+        match &mut self.state {
+            State::Compressor(c) => c.process_keyed(l, r, kl, kr),
+            _ => self.process(l, r),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -642,5 +658,30 @@ mod tests {
         assert!(
             matches!(d.params(), EffectParams::Delay { time, .. } if (*time - 0.25).abs() < 1e-6)
         );
+    }
+
+    #[test]
+    fn keyed_compressor_ducks_by_the_key_level() {
+        let mut c = EffectUnit::new(
+            EffectParams::Compressor {
+                threshold_db: -30.0,
+                ratio: 20.0,
+                attack: 0.0001,
+                release: 0.1,
+                makeup_db: 0.0,
+            },
+            SR,
+        );
+        // Quiet signal, loud key: heavy reduction.
+        let mut out = 0.0;
+        for _ in 0..2000 {
+            out = c.process_keyed(0.01, 0.01, 1.0, 1.0).0;
+        }
+        assert!(out < 0.001, "ducked to {out}");
+        // Silent key: the signal passes (after release).
+        for _ in 0..48_000 {
+            out = c.process_keyed(0.01, 0.01, 0.0, 0.0).0;
+        }
+        assert!((out - 0.01).abs() < 1e-4, "recovered to {out}");
     }
 }

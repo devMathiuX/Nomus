@@ -40,7 +40,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 
 ## v0.3 "Flow"
 
-- [ ] Sidechain routing, send buses
+- [x] Sidechain routing, send buses
 - [x] Pattern variations
 - [ ] Command palette (`Ctrl/Cmd+K`), customizable shortcuts — palette done
 - [ ] Light theme polish

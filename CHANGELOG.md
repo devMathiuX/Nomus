@@ -17,6 +17,12 @@ All notable changes to this project are documented here. The format follows
   the palette) copies the current pattern into its variation family (`Verse · B`,
   `· C`, ...). Lettered chips switch between variations, and Alt+click on a pattern
   clip in the Playlist cycles it through its family.
+- Send buses: each insert can send post-fader to up to four higher-numbered inserts
+  (`+ Send` on the strip; one knob per send, right-click to remove). Soloing an insert
+  keeps the buses it feeds audible, and stems include their sends.
+- Sidechain: the built-in compressor can be keyed by a lower-numbered insert (SIDECHAIN
+  in its editor). The key is taken after that insert's effects and before its fader,
+  so a muted kick can still duck a bass.
 
 ## [0.2.0] - 2026-12-18 "Open Door"
 

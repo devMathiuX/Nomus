@@ -9,7 +9,9 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
-use crate::plan::{LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanVoice, RenderPlan};
+use crate::plan::{
+    LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanTrack, PlanVoice, RenderPlan,
+};
 use crate::plugin::PluginVoice;
 
 /// Messages from the UI thread to the audio thread.
@@ -601,7 +603,16 @@ impl Engine {
     /// only when its unit matches the plan's effect kind (they can briefly differ while a
     /// swap is in flight); a plugin slot plays when the plan says it holds a plugin and
     /// one is installed.
-    fn run_chain(&mut self, track: usize, left: &mut [f32], right: &mut [f32]) {
+    ///
+    /// `lower` holds the buses of the tracks before this one (already mixed), where a
+    /// slot's sidechain key is read from.
+    fn run_chain(
+        &mut self,
+        track: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        lower: &[[Vec<f32>; 2]],
+    ) {
         let plan = &self.plan.mixer.tracks[track];
         for slot in 0..FX_SLOTS {
             if plan.plugins[slot] {
@@ -612,8 +623,15 @@ impl Engine {
             } else if let (Some(u), Some(p)) = (&mut self.fx[track][slot], &plan.effects[slot])
                 && u.params().same_kind(p)
             {
-                for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                    (*l, *r) = u.process(*l, *r);
+                if let Some([kl, kr]) = plan.keys[slot].and_then(|k| lower.get(usize::from(k))) {
+                    let frames = left.iter_mut().zip(right.iter_mut()).zip(kl.iter().zip(kr));
+                    for ((l, r), (kl, kr)) in frames {
+                        (*l, *r) = u.process_keyed(*l, *r, *kl, *kr);
+                    }
+                } else {
+                    for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                        (*l, *r) = u.process(*l, *r);
+                    }
                 }
             }
         }
@@ -962,17 +980,21 @@ impl Engine {
                 bus[t][1][i] += vr * ch.gain_r;
             }
         }
-        let (master, inserts) = bus.split_at_mut(1);
-        let [ml, mr] = &mut master[0];
-        for (k, [il, ir]) in inserts.iter_mut().enumerate() {
-            let t = k + 1;
+        // Inserts in order: sends and sidechain keys only reach forward, so every bus a
+        // track feeds is still unmixed and every key it reads is final.
+        for t in 1..MIXER_TRACKS {
             if !has_fx[t] && !heard[t] {
                 continue;
             }
+            let (lower, upper) = bus.split_at_mut(t);
+            let Some(([il, ir], higher)) = upper.split_first_mut() else {
+                break;
+            };
             let (il, ir) = (&mut il[..frames], &mut ir[..frames]);
-            self.run_chain(t, il, ir);
-            let track = &self.plan.mixer.tracks[t];
+            self.run_chain(t, il, ir, lower);
+            let track = self.plan.mixer.tracks[t];
             let (gl, gr) = (track.gain_l, track.gain_r);
+            let [ml, mr] = &mut lower[0];
             for i in 0..frames {
                 let (ol, or) = (il[i] * gl, ir[i] * gr);
                 peaks[t][0] = peaks[t][0].max(ol.abs());
@@ -980,9 +1002,11 @@ impl Engine {
                 ml[i] += ol;
                 mr[i] += or;
             }
+            feed_sends(&track, t, il, ir, higher, &mut heard);
         }
+        let [ml, mr] = &mut bus[0];
         let (ml, mr) = (&mut ml[..frames], &mut mr[..frames]);
-        self.run_chain(0, ml, mr);
+        self.run_chain(0, ml, mr, &[]);
         let master = self.plan.mixer.tracks[0];
         for i in 0..frames {
             let c = self.click.next_sample();
@@ -997,6 +1021,36 @@ impl Engine {
             right[i] = r;
         }
         self.bus = bus;
+    }
+}
+
+/// Adds insert `t`'s post-fader output (`left`/`right` times its gains and send levels)
+/// into the buses it sends to. `higher` holds the buses after `t`; a bus that receives
+/// signal is marked in `heard`.
+fn feed_sends(
+    track: &PlanTrack,
+    t: usize,
+    left: &[f32],
+    right: &[f32],
+    higher: &mut [[Vec<f32>; 2]],
+    heard: &mut [bool; MIXER_TRACKS],
+) {
+    for (to, level) in track.sends.iter().flatten() {
+        let to = usize::from(*to);
+        let Some([sl, sr]) = to.checked_sub(t + 1).and_then(|j| higher.get_mut(j)) else {
+            continue;
+        };
+        let (gl, gr) = (track.gain_l * level, track.gain_r * level);
+        if gl == 0.0 && gr == 0.0 {
+            continue;
+        }
+        heard[to] = true;
+        for (o, i) in sl.iter_mut().zip(left) {
+            *o += i * gl;
+        }
+        for (o, i) in sr.iter_mut().zip(right) {
+            *o += i * gr;
+        }
     }
 }
 

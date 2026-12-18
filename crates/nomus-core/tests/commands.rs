@@ -413,3 +413,36 @@ fn variation_labels_run_from_letters_to_numbers() {
     assert_eq!(nomus_core::variation_label(25), "Z");
     assert_eq!(nomus_core::variation_label(26), "27");
 }
+
+#[test]
+fn sends_are_sanitized_and_keep_buses_audible_under_solo() {
+    use nomus_core::{MAX_SENDS, TrackSend};
+    let mut p = Project::new();
+    let mut t = p.mixer.inserts[0].clone();
+    t.sends = vec![
+        TrackSend { to: 2, level: 2.0 },
+        TrackSend { to: 2, level: 0.5 },
+        TrackSend { to: 0, level: 0.5 },
+        TrackSend {
+            to: 3,
+            level: f32::NAN,
+        },
+        TrackSend { to: 4, level: 0.1 },
+        TrackSend { to: 5, level: 0.1 },
+        TrackSend { to: 6, level: 0.1 },
+    ];
+    t.solo = true;
+    Command::SetMixerTrack { index: 1, track: t }
+        .apply(&mut p)
+        .unwrap();
+    let sends = &p.mixer.inserts[0].sends;
+    assert_eq!(sends.len(), MAX_SENDS);
+    assert_eq!(
+        sends.iter().map(|s| (s.to, s.level)).collect::<Vec<_>>(),
+        vec![(2, 1.0), (3, 0.0), (4, 0.1), (5, 0.1)]
+    );
+    // Insert 1 is soloed: the bus it feeds (2) stays audible, a silent send (3) and an
+    // unrelated insert (7) do not.
+    let a = p.mixer.audibility();
+    assert!(a[1] && a[2] && !a[3] && !a[7]);
+}

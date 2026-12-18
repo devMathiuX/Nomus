@@ -280,6 +280,11 @@ pub enum Effect {
         release: f32,
         /// Make-up gain, dB (0..24).
         makeup_db: f32,
+        /// Sidechain key: the insert whose signal drives the gain reduction instead of
+        /// this track's own. It must be a lower-numbered insert than the track holding
+        /// the compressor (inserts are processed in order); otherwise it is ignored.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sidechain: Option<u8>,
     },
     /// Tempo-synced stereo feedback delay.
     Delay {
@@ -325,6 +330,7 @@ impl Effect {
             attack: 0.005,
             release: 0.12,
             makeup_db: 0.0,
+            sidechain: None,
         },
         Self::Delay {
             beats: 0.75,
@@ -374,12 +380,14 @@ impl Effect {
                 attack,
                 release,
                 makeup_db,
+                sidechain,
             } => Self::Compressor {
                 threshold_db: f(threshold_db, -60.0, 0.0, -18.0),
                 ratio: f(ratio, 1.0, 20.0, 4.0),
                 attack: f(attack, 0.0001, 1.0, 0.005),
                 release: f(release, 0.005, 3.0, 0.12),
                 makeup_db: f(makeup_db, 0.0, 24.0, 0.0),
+                sidechain: sidechain.filter(|k| (1..=MIXER_INSERTS).contains(k)),
             },
             Self::Delay {
                 beats,
@@ -400,6 +408,20 @@ impl Effect {
     }
 }
 
+/// Sends per mixer track.
+pub const MAX_SENDS: usize = 4;
+
+/// A post-fader send from one insert to a higher-numbered insert (a bus), in addition to
+/// the track's normal path to the master. Sends only go "down" the mixer so routing can
+/// never loop.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TrackSend {
+    /// Destination insert, `1..=MIXER_INSERTS`; must be higher than the sending insert.
+    pub to: u8,
+    /// Send level, linear `0.0..=1.0`.
+    pub level: f32,
+}
+
 /// One mixer strip (an insert or the master).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixerTrack {
@@ -415,6 +437,9 @@ pub struct MixerTrack {
     pub solo: bool,
     /// Effect slots, processed in order (`None` = empty).
     pub effects: [Option<Effect>; FX_SLOTS],
+    /// Sends to buses (at most [`MAX_SENDS`], one per destination).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<TrackSend>,
 }
 
 impl MixerTrack {
@@ -427,6 +452,7 @@ impl MixerTrack {
             mute: false,
             solo: false,
             effects: [const { None }; FX_SLOTS],
+            sends: Vec::new(),
         }
     }
 
@@ -445,6 +471,20 @@ impl MixerTrack {
         };
         for e in self.effects.iter_mut().flatten() {
             *e = e.clone().sanitized();
+        }
+        let mut seen = Vec::with_capacity(MAX_SENDS);
+        self.sends.retain(|s| {
+            let ok = (1..=MIXER_INSERTS).contains(&s.to) && !seen.contains(&s.to);
+            seen.push(s.to);
+            ok
+        });
+        self.sends.truncate(MAX_SENDS);
+        for s in &mut self.sends {
+            s.level = if s.level.is_finite() {
+                s.level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
         }
         self
     }
@@ -494,13 +534,31 @@ impl Mixer {
 
     /// Whether insert `index` is heard (mute and solo); the master always is unless muted.
     pub fn is_audible(&self, index: u8) -> bool {
-        let Some(t) = self.track(index) else {
-            return false;
-        };
-        if t.mute {
-            return false;
+        self.audibility()
+            .get(usize::from(index))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// [`is_audible`](Self::is_audible) for every track, master first. A bus fed by an
+    /// audible insert's send stays audible while other inserts are soloed, so soloing a
+    /// track keeps its reverb.
+    pub fn audibility(&self) -> Vec<bool> {
+        let solo = self.inserts.iter().any(|i| i.solo);
+        let mut out = Vec::with_capacity(self.inserts.len() + 1);
+        out.push(!self.master.mute);
+        for (k, t) in self.inserts.iter().enumerate() {
+            let index = k + 1;
+            let fed = self.inserts[..k].iter().enumerate().any(|(j, src)| {
+                out[j + 1]
+                    && src
+                        .sends
+                        .iter()
+                        .any(|s| usize::from(s.to) == index && s.level > 0.0)
+            });
+            out.push(!t.mute && (!solo || t.solo || fed));
         }
-        index == 0 || !self.inserts.iter().any(|i| i.solo) || t.solo
+        out
     }
 }
 
