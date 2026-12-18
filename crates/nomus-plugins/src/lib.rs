@@ -1,7 +1,7 @@
 //! CLAP plugin hosting for Nomus.
 //!
-//! This first part finds CLAP bundles in the standard locations and lists the plugins
-//! they contain. Loading a bundle runs its code in-process; a crashing plugin can take
+//! It finds CLAP bundles in the standard locations, lists the plugins they contain, and
+//! runs plugin instances ([`HostedPlugin`], [`ClapProcessor`]). Loading a bundle runs its code in-process; a crashing plugin can take
 //! the app down, so scanning happens on demand (not at start-up) and results are meant
 //! to be cached by the caller.
 
@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 use clack_host::entry::PluginEntry;
 use thiserror::Error;
+
+mod host;
+
+pub use host::{ClapProcessor, HostRequests, HostedPlugin, MAX_BLOCK, NoteEvent};
 
 /// What a plugin is for, from its CLAP features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +53,14 @@ pub enum ScanError {
     Load {
         /// Bundle path.
         path: PathBuf,
+        /// Underlying error.
+        message: String,
+    },
+    /// The plugin could not be created or activated.
+    #[error("cannot start plugin {id}: {message}")]
+    Instantiate {
+        /// Plugin id.
+        id: String,
         /// Underlying error.
         message: String,
     },
