@@ -7,7 +7,7 @@
 # See packaging/flatpak/README.md.
 id: io.github.devmathiux.Nomus
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -31,7 +31,7 @@ finish-args:
 add-extensions:
   org.freedesktop.LinuxAudio.Plugins:
     directory: extensions/Plugins
-    version: '24.08'
+    version: '26.08'
     add-ld-path: lib
     merge-dirs: clap
     subdirectories: true

@@ -1,6 +1,6 @@
 # Flatpak
 
-`io.github.devmathiux.Nomus.yml` builds Nomus against the freedesktop 24.08 runtime
+`io.github.devmathiux.Nomus.yml` builds Nomus against the freedesktop 26.08 runtime
 with the stable Rust SDK extension. The build is offline, so the crates from
 `Cargo.lock` are listed in `cargo-sources.json`, generated with
 [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo):
