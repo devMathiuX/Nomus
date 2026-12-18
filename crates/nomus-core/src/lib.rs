@@ -20,4 +20,5 @@ pub use model::{
     MIXER_INSERTS, Mixer, MixerTrack, Note, NoteRow, Oscillator, PLAYLIST_TRACKS, Pattern,
     PatternId, Playlist, PluginOwner, PluginState, Project, Step, StepRow, SynthParams,
     TICKS_PER_STEP, TimeSignature, Waveform, normalize_clips, normalize_notes, normalize_points,
+    variation_label,
 };

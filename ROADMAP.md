@@ -41,7 +41,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 ## v0.3 "Flow"
 
 - [ ] Sidechain routing, send buses
-- [ ] Pattern variations
+- [x] Pattern variations
 - [ ] Command palette (`Ctrl/Cmd+K`), customizable shortcuts — palette done
 - [ ] Light theme polish
 - [x] MIDI file import/export
