@@ -1,0 +1,12 @@
+Package: nomus
+Version: @VERSION@
+Section: sound
+Priority: optional
+Architecture: amd64
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.35), libasound2 | libasound2t64, libxkbcommon0, libgl1 | libvulkan1
+Maintainer: Nomus contributors <https://github.com/devMathiuX/Nomus/issues>
+Homepage: https://github.com/devMathiuX/Nomus
+Description: Fast, lightweight pattern-based music production tool
+ Nomus is a pattern-based digital audio workstation: step sequencer,
+ piano roll, playlist, mixer and CLAP plugin hosting, written in Rust.
