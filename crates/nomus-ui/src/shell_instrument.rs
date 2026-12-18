@@ -120,9 +120,18 @@ impl Shell {
                         replace_sample.clone_from(&selected);
                     }
                 }
-                Instrument::Plugin { ref id, ref name } => {
+                Instrument::Plugin {
+                    id: ref plugin_id,
+                    ref name,
+                    ..
+                } => {
                     ui.label(RichText::new(name).color(p.text_primary).strong());
-                    ui.label(RichText::new(format!("CLAP plugin · {id}")).color(p.text_muted));
+                    ui.label(
+                        RichText::new(format!("CLAP plugin · {plugin_id}")).color(p.text_muted),
+                    );
+                    ui.add_space(4.0);
+                    let title = format!("{} — {name}", channel.name);
+                    self.plugin_editor_controls(ui, id, &title);
                 }
             });
         let set = |params| Command::SetInstrument {

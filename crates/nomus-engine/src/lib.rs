@@ -18,7 +18,7 @@ mod plugin;
 pub use denormal::DenormalGuard;
 pub use engine::{
     Engine, EngineCommand, EngineEvent, EngineHandle, FxSync, Garbage, MAX_PLUGINS, MidiEvent,
-    STEP_KEY, render_offline, render_offline_steps,
+    NoPlugins, OfflinePlugins, STEP_KEY, render_offline, render_offline_steps, render_offline_with,
 };
 pub use nomus_dsp::SampleData;
 pub use plan::{

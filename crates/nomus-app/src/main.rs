@@ -66,6 +66,7 @@ impl NomusApp {
                 .map(with_extension),
         };
         let Some(path) = path else { return false };
+        self.shell.capture_plugin_states();
         match nomus_project::save(&self.shell.project, &path) {
             Ok(()) => {
                 self.shell
@@ -224,27 +225,35 @@ impl NomusApp {
                 nomus_io::Container::Wav
             },
         };
-        if settings.stems {
-            let mixer = &self.shell.project.mixer;
-            let name_of = |t: u8| mixer.track(t).map_or_else(String::new, |m| m.name.clone());
-            match nomus_io::export_stems(&path, &stem, &job, name_of) {
-                Ok(files) => self.shell.notify(
-                    format!("Exported {} stems to {}", files.len(), path.display()),
-                    false,
-                ),
-                Err(e) => self.shell.notify(format!("Export failed: {e}"), true),
-            }
-            return;
-        }
-        match nomus_io::export(&path, &job) {
-            Ok(frames) => self.shell.notify(
+        let names: Vec<String> = (0..=nomus_core::MIXER_INSERTS)
+            .map(|t| {
+                self.shell
+                    .project
+                    .mixer
+                    .track(t)
+                    .map_or_else(String::new, |m| m.name.clone())
+            })
+            .collect();
+        let mut plugins = self.shell.export_plugins();
+        let result = if settings.stems {
+            let name_of = |t: u8| names.get(usize::from(t)).cloned().unwrap_or_default();
+            nomus_io::export_stems_with(&path, &stem, &job, name_of, &mut plugins)
+                .map(|files| format!("Exported {} stems to {}", files.len(), path.display()))
+        } else {
+            nomus_io::export_with(&path, &job, &mut plugins).map(|frames| {
                 format!(
                     "Exported {:.1} s to {}",
                     frames as f64 / f64::from(self.sample_rate),
                     path.display()
-                ),
-                false,
-            ),
+                )
+            })
+        };
+        let errors = std::mem::take(&mut plugins.errors);
+        for e in errors {
+            self.shell.notify(e, true);
+        }
+        match result {
+            Ok(done) => self.shell.notify(done, false),
             Err(e) => self.shell.notify(format!("Export failed: {e}"), true),
         }
     }
@@ -257,6 +266,7 @@ impl NomusApp {
         let now = ctx.input(|i| i.time);
         let due = self.last_autosave + AUTOSAVE_SECONDS;
         if now >= due {
+            self.shell.capture_plugin_states();
             self.session.autosave(&self.shell.project);
             self.autosaved_revision = revision;
             self.last_autosave = now;

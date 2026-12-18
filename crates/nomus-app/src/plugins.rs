@@ -66,7 +66,12 @@ impl PluginBackend for ClapBackend {
         out
     }
 
-    fn instantiate(&mut self, id: &str, sample_rate: f32) -> Result<PluginVoice, String> {
+    fn instantiate(
+        &mut self,
+        id: &str,
+        state: Option<&[u8]>,
+        sample_rate: f32,
+    ) -> Result<PluginVoice, String> {
         if !self.known.contains_key(id) && !self.scanned {
             // A project with plugin channels was opened before any scan.
             self.scan();
@@ -78,6 +83,12 @@ impl PluginBackend for ClapBackend {
             .ok_or_else(|| "not installed".to_string())?;
         let entry = self.entry(&bundle)?;
         let mut plugin = HostedPlugin::new(entry, id).map_err(|e| e.to_string())?;
+        if let Some(state) = state
+            && let Err(e) = plugin.load_state(state)
+        {
+            // Keep the plugin with its defaults rather than losing the channel.
+            tracing::warn!(plugin = %id, error = %e, "saved plugin state not restored");
+        }
         let processor = plugin
             .activate(f64::from(sample_rate))
             .map_err(|e| e.to_string())?;
@@ -85,6 +96,50 @@ impl PluginBackend for ClapBackend {
         self.next_tag += 1;
         self.instances.insert(tag, plugin);
         Ok(PluginVoice::new(processor, tag))
+    }
+
+    fn save_state(&mut self, tag: u64) -> Option<Vec<u8>> {
+        let plugin = self.instances.get_mut(&tag)?;
+        match plugin.save_state() {
+            Ok(state) => state,
+            Err(e) => {
+                tracing::warn!(error = %e, "plugin state not saved");
+                None
+            }
+        }
+    }
+
+    fn has_editor(&mut self, tag: u64) -> bool {
+        self.instances
+            .get_mut(&tag)
+            .is_some_and(HostedPlugin::has_editor)
+    }
+
+    fn editor_open(&self, tag: u64) -> bool {
+        self.instances
+            .get(&tag)
+            .is_some_and(HostedPlugin::editor_open)
+    }
+
+    fn open_editor(&mut self, tag: u64, title: &str) -> Result<(), String> {
+        let plugin = self
+            .instances
+            .get_mut(&tag)
+            .ok_or_else(|| "plugin not running".to_string())?;
+        plugin.open_editor(title).map_err(|e| e.to_string())
+    }
+
+    fn close_editor(&mut self, tag: u64) {
+        if let Some(p) = self.instances.get_mut(&tag) {
+            p.close_editor();
+        }
+    }
+
+    fn tick(&mut self) -> Option<std::time::Duration> {
+        self.instances
+            .values_mut()
+            .filter_map(HostedPlugin::tick)
+            .min()
     }
 
     fn retire(&mut self, voice: PluginVoice) {

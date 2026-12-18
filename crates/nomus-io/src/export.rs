@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nomus_engine::{RenderPlan, render_offline_steps};
+use nomus_engine::{NoPlugins, OfflinePlugins, RenderPlan, render_offline_with};
 
 /// Sample format of an exported WAV file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -100,7 +100,17 @@ impl ExportJob {
 
 /// Renders `job` with the live engine code path and writes it to `path` atomically
 /// (temporary file, then rename) in the job's container. Returns the frames written.
+/// Plugin channels stay silent; see [`export_with`].
 pub fn export(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
+    export_with(path, job, &mut NoPlugins)
+}
+
+/// [`export`] with plugin channels rendered by fresh instances from `plugins`.
+pub fn export_with(
+    path: &Path,
+    job: &ExportJob,
+    plugins: &mut dyn OfflinePlugins,
+) -> Result<usize, ExportError> {
     if job.container == Container::Flac && job.depth == BitDepth::Float32 {
         return Err(ExportError::Unsupported {
             container: job.container,
@@ -109,8 +119,14 @@ pub fn export(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
     }
     let frames = job.frames();
     let steps = u64::from(job.plan.length) * u64::from(job.loops.max(1));
-    let (left, right) =
-        render_offline_steps(job.plan.clone(), job.sample_rate as f32, frames, 512, steps);
+    let (left, right) = render_offline_with(
+        job.plan.clone(),
+        job.sample_rate as f32,
+        frames,
+        512,
+        Some(steps),
+        plugins,
+    );
     match job.container {
         Container::Wav => write_wav(path, &left, &right, job.sample_rate, job.depth)?,
         Container::Flac => write_flac(path, &left, &right, job.sample_rate, job.depth)?,
@@ -120,12 +136,25 @@ pub fn export(path: &Path, job: &ExportJob) -> Result<usize, ExportError> {
 
 /// Exports one file per mixer track that receives audible channels (see
 /// [`RenderPlan::stem_tracks`]) into `dir`, named `"{base} - {nn} {name}.{ext}"` where
-/// `name_of` names each track. Returns the paths written, in track order.
+/// `name_of` names each track. Returns the paths written, in track order. Plugin
+/// channels stay silent; see [`export_stems_with`].
 pub fn export_stems(
     dir: &Path,
     base: &str,
     job: &ExportJob,
     name_of: impl Fn(u8) -> String,
+) -> Result<Vec<PathBuf>, ExportError> {
+    export_stems_with(dir, base, job, name_of, &mut NoPlugins)
+}
+
+/// [`export_stems`] with plugin channels rendered by fresh instances from `plugins`
+/// (new ones for every stem).
+pub fn export_stems_with(
+    dir: &Path,
+    base: &str,
+    job: &ExportJob,
+    name_of: impl Fn(u8) -> String,
+    plugins: &mut dyn OfflinePlugins,
 ) -> Result<Vec<PathBuf>, ExportError> {
     let mut written = Vec::new();
     for track in job.plan.stem_tracks() {
@@ -136,12 +165,13 @@ pub fn export_stems(
             job.container.extension()
         );
         let path = dir.join(file);
-        export(
+        export_with(
             &path,
             &ExportJob {
                 plan: job.plan.stem(track),
                 ..job.clone()
             },
+            plugins,
         )?;
         written.push(path);
     }
