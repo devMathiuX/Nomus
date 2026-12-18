@@ -268,6 +268,12 @@ pub fn install(
     apply(package, &pkg_path, &scratch.0, exe)
 }
 
+fn is_executable_name(name: &str) -> bool {
+    Path::new(name)
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case("nomus.exe"))
+}
+
 #[cfg(windows)]
 fn apply(_package: &Package, pkg: &Path, scratch: &Path, _exe: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(fs::File::open(pkg)?)?;
@@ -275,9 +281,8 @@ fn apply(_package: &Package, pkg: &Path, scratch: &Path, _exe: &Path) -> Result<
     let mut found = false;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let is_exe = Path::new(entry.name())
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("nomus.exe"));
+        let name = entry.name()?;
+        let is_exe = is_executable_name(name.as_ref());
         if is_exe {
             std::io::copy(&mut entry, &mut fs::File::create(&new_exe)?)?;
             found = true;
@@ -494,6 +499,14 @@ mod tests {
         );
         assert_eq!(expected_sha256(&sums, "other.zip"), Some("b".repeat(64)));
         assert_eq!(expected_sha256(&sums, "missing"), None);
+    }
+
+    #[test]
+    fn identifies_the_windows_executable_by_name() {
+        assert!(is_executable_name("nomus.exe"));
+        assert!(is_executable_name("Nomus.EXE"));
+        assert!(is_executable_name("package/bin/nomus.exe"));
+        assert!(!is_executable_name("nomus.dll"));
     }
 
     #[test]
