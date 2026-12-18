@@ -526,6 +526,10 @@ impl Shell {
 
         self.sync_engine();
         self.sync_midi_target();
+        if let Some(wait) = self.tick_plugins() {
+            // Open plugin editors need their timers serviced on this thread.
+            ui.ctx().request_repaint_after(wait);
+        }
 
         if self.transport.playing {
             // Wake up at the next sixteenth-note boundary, or for the next meter tick

@@ -38,6 +38,17 @@ pub trait PluginBackend {
     fn save_state(&mut self, tag: u64) -> Option<Vec<u8>>;
     /// Takes back a voice the engine retired and deactivates its instance.
     fn retire(&mut self, voice: PluginVoice);
+    /// Whether the instance tagged `tag` has an editor window Nomus can open.
+    fn has_editor(&mut self, tag: u64) -> bool;
+    /// Whether the editor of instance `tag` is open.
+    fn editor_open(&self, tag: u64) -> bool;
+    /// Opens the editor of instance `tag` in its own window.
+    fn open_editor(&mut self, tag: u64, title: &str) -> Result<(), String>;
+    /// Closes the editor of instance `tag`.
+    fn close_editor(&mut self, tag: u64);
+    /// Main-thread housekeeping for every instance (timers, callbacks, closed
+    /// windows). Returns how soon it wants to run again, if at all.
+    fn tick(&mut self) -> Option<std::time::Duration>;
 }
 
 /// Plugin state owned by the shell.
@@ -229,6 +240,41 @@ impl Shell {
             });
         }
         for e in errors {
+            self.notify(e, true);
+        }
+    }
+
+    /// Runs plugin housekeeping; see [`PluginBackend::tick`].
+    pub(super) fn tick_plugins(&mut self) -> Option<std::time::Duration> {
+        self.plugins.backend.as_mut()?.tick()
+    }
+
+    /// Editor controls for the plugin channel `channel`, shown in its instrument window.
+    pub(super) fn plugin_editor_controls(&mut self, ui: &mut Ui, channel: ChannelId, title: &str) {
+        let p = self.palette;
+        let tag = self.plugins.installed.get(&channel).map(|(_, t)| *t);
+        let (Some(tag), Some(backend)) = (tag, self.plugins.backend.as_mut()) else {
+            ui.label(RichText::new("Plugin not running.").color(p.state_warn));
+            return;
+        };
+        if !backend.has_editor(tag) {
+            ui.label(
+                RichText::new("This plugin's editor cannot be shown in its own window yet.")
+                    .color(p.text_muted),
+            );
+            return;
+        }
+        let mut error = None;
+        if backend.editor_open(tag) {
+            if ui.button("Close editor").clicked() {
+                backend.close_editor(tag);
+            }
+        } else if ui.button("Open editor").clicked()
+            && let Err(e) = backend.open_editor(tag, title)
+        {
+            error = Some(format!("Could not open the plugin editor: {e}"));
+        }
+        if let Some(e) = error {
             self.notify(e, true);
         }
     }

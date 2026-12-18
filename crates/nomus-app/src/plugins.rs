@@ -109,6 +109,39 @@ impl PluginBackend for ClapBackend {
         }
     }
 
+    fn has_editor(&mut self, tag: u64) -> bool {
+        self.instances
+            .get_mut(&tag)
+            .is_some_and(HostedPlugin::has_editor)
+    }
+
+    fn editor_open(&self, tag: u64) -> bool {
+        self.instances
+            .get(&tag)
+            .is_some_and(HostedPlugin::editor_open)
+    }
+
+    fn open_editor(&mut self, tag: u64, title: &str) -> Result<(), String> {
+        let plugin = self
+            .instances
+            .get_mut(&tag)
+            .ok_or_else(|| "plugin not running".to_string())?;
+        plugin.open_editor(title).map_err(|e| e.to_string())
+    }
+
+    fn close_editor(&mut self, tag: u64) {
+        if let Some(p) = self.instances.get_mut(&tag) {
+            p.close_editor();
+        }
+    }
+
+    fn tick(&mut self) -> Option<std::time::Duration> {
+        self.instances
+            .values_mut()
+            .filter_map(HostedPlugin::tick)
+            .min()
+    }
+
     fn retire(&mut self, voice: PluginVoice) {
         let tag = voice.tag();
         if let Some(mut plugin) = self.instances.remove(&tag) {

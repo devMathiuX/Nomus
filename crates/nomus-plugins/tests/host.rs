@@ -264,3 +264,179 @@ fn plugin_state_round_trips() {
     assert_eq!(plain.save_state().unwrap(), None);
     assert!(!plain.load_state(&[1]).unwrap());
 }
+
+// --- editor: a plugin with a floating window and a timer ---
+
+struct Face;
+
+struct FaceMain<'a> {
+    host: HostMainThreadHandle<'a>,
+    created: std::cell::Cell<u8>,
+    shown: std::cell::Cell<u8>,
+    ticks: std::cell::Cell<u8>,
+}
+
+impl Plugin for Face {
+    type AudioProcessor<'a> = FaceProcessor;
+    type Shared<'a> = ();
+    type MainThread<'a> = FaceMain<'a>;
+
+    fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&()>) {
+        builder
+            .register::<clack_extensions::gui::PluginGui>()
+            .register::<clack_extensions::timer::PluginTimer>()
+            .register::<clack_extensions::state::PluginState>();
+    }
+}
+
+impl DefaultPluginFactory for Face {
+    fn get_descriptor() -> PluginDescriptor {
+        PluginDescriptor::new("org.nomus.test.face", "Face").with_features([INSTRUMENT, STEREO])
+    }
+
+    fn new_shared(_host: HostSharedHandle<'_>) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn new_main_thread<'a>(
+        host: HostMainThreadHandle<'a>,
+        _shared: &'a (),
+    ) -> Result<FaceMain<'a>, PluginError> {
+        Ok(FaceMain {
+            host,
+            created: std::cell::Cell::new(0),
+            shown: std::cell::Cell::new(0),
+            ticks: std::cell::Cell::new(0),
+        })
+    }
+}
+
+impl<'a> PluginMainThread<'a, ()> for FaceMain<'a> {}
+
+impl clack_extensions::gui::PluginGuiImpl for FaceMain<'_> {
+    fn is_api_supported(&self, configuration: clack_extensions::gui::GuiConfiguration) -> bool {
+        configuration.is_floating
+    }
+
+    fn get_preferred_api(&self) -> Option<clack_extensions::gui::GuiConfiguration<'_>> {
+        None
+    }
+
+    fn create(&self, _: clack_extensions::gui::GuiConfiguration) -> Result<(), PluginError> {
+        self.created.set(self.created.get() + 1);
+        let timer = self
+            .host
+            .get_extension::<clack_extensions::timer::HostTimer>()
+            .ok_or(PluginError::Message("no timer support"))?;
+        timer
+            .register_timer(&self.host, 0)
+            .map_err(|_| PluginError::Message("timer refused"))?;
+        Ok(())
+    }
+
+    fn destroy(&self) {
+        self.created.set(self.created.get() - 1);
+    }
+
+    fn set_scale(&self, _: f64) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn get_size(&self) -> Option<clack_extensions::gui::GuiSize> {
+        None
+    }
+
+    fn set_size(&self, _: clack_extensions::gui::GuiSize) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn set_parent(&self, _: clack_extensions::gui::Window) -> Result<(), PluginError> {
+        Err(PluginError::Message("floating only"))
+    }
+
+    fn set_transient(&self, _: clack_extensions::gui::Window) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn show(&self) -> Result<(), PluginError> {
+        self.shown.set(1);
+        Ok(())
+    }
+
+    fn hide(&self) -> Result<(), PluginError> {
+        self.shown.set(0);
+        Ok(())
+    }
+}
+
+impl clack_extensions::timer::PluginTimerImpl for FaceMain<'_> {
+    fn on_timer(&self, _: clack_extensions::timer::TimerId) {
+        self.ticks.set(self.ticks.get().saturating_add(1));
+    }
+}
+
+/// The "state" reports what the editor did: [created, shown, timer ticks > 0].
+impl clack_extensions::state::PluginStateImpl for FaceMain<'_> {
+    fn save(&self, output: &mut clack_plugin::stream::OutputStream) -> Result<(), PluginError> {
+        use std::io::Write;
+        output.write_all(&[
+            self.created.get(),
+            self.shown.get(),
+            u8::from(self.ticks.get() > 0),
+        ])?;
+        Ok(())
+    }
+
+    fn load(&self, _: &mut clack_plugin::stream::InputStream) -> Result<(), PluginError> {
+        Ok(())
+    }
+}
+
+struct FaceProcessor;
+
+impl<'a> PluginAudioProcessor<'a, (), FaceMain<'a>> for FaceProcessor {
+    fn activate(
+        _host: HostAudioProcessorHandle<'a>,
+        _main_thread: &FaceMain<'a>,
+        _shared: &'a (),
+        _config: PluginAudioConfiguration,
+    ) -> Result<Self, PluginError> {
+        Ok(Self)
+    }
+
+    fn process(&mut self, _: Process, _: Audio, _: Events) -> Result<ProcessStatus, PluginError> {
+        Ok(ProcessStatus::Continue)
+    }
+}
+
+#[test]
+fn editors_open_tick_timers_and_close() {
+    let c = bundle_c_path(std::path::Path::new("/plugins/face.clap")).unwrap();
+    let entry = PluginEntry::load_from_clack::<SinglePluginEntry<Face>>(&c).unwrap();
+    let mut p = HostedPlugin::new(entry, "org.nomus.test.face").unwrap();
+    assert!(p.has_editor());
+    assert_eq!(p.tick(), None, "nothing to do while closed");
+    p.open_editor("Face — Nomus").unwrap();
+    assert!(p.editor_open());
+    assert_eq!(p.save_state().unwrap(), Some(vec![1, 1, 0]));
+    let wait = p
+        .tick()
+        .expect("an open editor with a timer asks to be ticked");
+    std::thread::sleep(wait + std::time::Duration::from_millis(2));
+    p.tick();
+    assert_eq!(p.save_state().unwrap(), Some(vec![1, 1, 1]), "timer fired");
+    p.open_editor("again").unwrap();
+    assert_eq!(
+        p.save_state().unwrap().unwrap()[0],
+        1,
+        "opening twice is a no-op"
+    );
+    p.close_editor();
+    assert!(!p.editor_open());
+    assert_eq!(p.save_state().unwrap().unwrap()[..2], [0, 0]);
+
+    // Plugins without a gui have no editor.
+    let mut plain = plugin();
+    assert!(!plain.has_editor());
+    assert!(plain.open_editor("x").is_err());
+}

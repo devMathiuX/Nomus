@@ -21,7 +21,9 @@ All notable changes to this project are documented here. The format follows
   and live MIDI play it sample-accurately; processing stays allocation-free. Exports
   (whole mix and stems) render plugin channels with fresh instances. Plugin state is
   saved in the project (base64, CLAP state extension) and restored on load. Plugin
-  editors and effect plugins are still to come.
+  editors open in their own floating window from the instrument settings (timers and
+  main-thread callbacks are serviced only while an editor is open, so idle stays idle).
+  Embedded-only editors and effect plugins are still to come.
 
 ### Changed
 

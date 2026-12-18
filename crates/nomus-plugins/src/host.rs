@@ -10,12 +10,15 @@ use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use clack_extensions::gui::{HostGui, PluginGui};
 use clack_extensions::state::PluginState;
+use clack_extensions::timer::{HostTimer, PluginTimer};
 use clack_host::events::Match;
 use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent};
 use clack_host::prelude::*;
 
 use crate::ScanError;
+use crate::editor::MainThread;
 
 /// Largest block the processor accepts; longer blocks are split.
 pub const MAX_BLOCK: usize = 1024;
@@ -33,16 +36,31 @@ pub struct HostRequests {
     pub callback: AtomicBool,
 }
 
+impl HostRequests {
+    /// Reads and clears the main-thread callback request.
+    pub fn take_callback(&self) -> bool {
+        self.callback.swap(false, Ordering::AcqRel)
+    }
+}
+
 /// Host side shared between threads.
 pub struct Shared {
     requests: Arc<HostRequests>,
     /// The plugin's state extension, if it has one (set while initializing).
-    state: OnceLock<Option<PluginState>>,
+    pub(crate) state: OnceLock<Option<PluginState>>,
+    /// The plugin's gui extension, if it has one.
+    pub(crate) gui: OnceLock<Option<PluginGui>>,
+    /// The plugin's timer extension, if it has one.
+    pub(crate) timer: OnceLock<Option<PluginTimer>>,
+    /// The plugin reported that the user closed its editor window.
+    pub(crate) editor_closed: AtomicBool,
 }
 
 impl<'a> SharedHandler<'a> for Shared {
     fn initializing(&self, instance: InitializingPluginHandle<'a>) {
         let _ = self.state.set(instance.get_extension());
+        let _ = self.gui.set(instance.get_extension());
+        let _ = self.timer.set(instance.get_extension());
     }
 
     fn request_restart(&self) {
@@ -63,8 +81,12 @@ pub struct NomusHost;
 
 impl HostHandlers for NomusHost {
     type Shared<'a> = Shared;
-    type MainThread<'a> = ();
+    type MainThread<'a> = MainThread;
     type AudioProcessor<'a> = ();
+
+    fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Shared) {
+        builder.register::<HostGui>().register::<HostTimer>();
+    }
 }
 
 /// A note event for [`ClapProcessor::process`].
@@ -80,8 +102,9 @@ pub struct NoteEvent {
 
 /// A plugin instance, owned by the main thread.
 pub struct HostedPlugin {
-    instance: PluginInstance<NomusHost>,
+    pub(crate) instance: PluginInstance<NomusHost>,
     requests: Arc<HostRequests>,
+    pub(crate) editor_open: bool,
     // Keeps the bundle loaded for as long as the instance exists.
     _entry: PluginEntry,
 }
@@ -113,8 +136,11 @@ impl HostedPlugin {
             move |()| Shared {
                 requests: shared_requests,
                 state: OnceLock::new(),
+                gui: OnceLock::new(),
+                timer: OnceLock::new(),
+                editor_closed: AtomicBool::new(false),
             },
-            |_| (),
+            |_| MainThread::default(),
             &entry,
             &c_id,
             &info,
@@ -123,14 +149,23 @@ impl HostedPlugin {
         Ok(Self {
             instance,
             requests,
+            editor_open: false,
             _entry: entry,
         })
     }
 
+    /// Reads the shared host data (`None` before the plugin finished initializing).
+    pub(crate) fn shared<R>(&self, f: impl FnOnce(&Shared) -> Option<R>) -> Option<R> {
+        self.instance.access_shared_handler(f)
+    }
+
+    /// The plugin's main-thread handle.
+    pub(crate) fn main_handle(&mut self) -> PluginMainThreadHandle<'_> {
+        self.instance.plugin_handle()
+    }
+
     fn state_ext(&mut self) -> Option<PluginState> {
-        self.instance
-            .access_shared_handler(|h| h.state.get().copied())
-            .flatten()
+        self.shared(|h| h.state.get().copied().flatten())
     }
 
     /// Saves the plugin's state. `Ok(None)` if the plugin has no state to save.
@@ -170,13 +205,13 @@ impl HostedPlugin {
             min_frames_count: 1,
             max_frames_count: MAX_BLOCK as u32,
         };
-        let stopped =
-            self.instance
-                .activate(|_, &()| (), config)
-                .map_err(|e| ScanError::Instantiate {
-                    id: String::new(),
-                    message: e.to_string(),
-                })?;
+        let stopped = self
+            .instance
+            .activate(|_, _: &MainThread| (), config)
+            .map_err(|e| ScanError::Instantiate {
+                id: String::new(),
+                message: e.to_string(),
+            })?;
         Ok(ClapProcessor {
             processor: Some(stopped.into()),
             input: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
