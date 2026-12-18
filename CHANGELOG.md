@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The song position marker moves freely: drag along the Playlist ruler (no snapping)
+  and playback starts exactly there, even inside an audio clip. Ctrl+drag the ruler
+  selects a loop region, like FL Studio.
+- Time in seconds everywhere: the top bar shows minutes:seconds (with bar:beat:step),
+  the ruler shows the time under each bar, and the marker shows its exact time.
+- Browser folder menu: Music, Downloads, Desktop, Documents, Home, Recordings, or any
+  folder you choose; the browser remembers it. Also in Settings.
+- Selected-file panel in the browser: length, sample rate, waveform and preview
+  position.
+- Bottom panel: show the Channel Rack, Piano Roll or Mixer under the main view, so
+  both can be used at once (resizable; toggle next to the view tabs).
+- Icons instead of text buttons for record, stop, count-in, metronome, settings and
+  browser folders.
+
+### Fixed
+
+- Stopping during the count-in no longer leaves a clip pointing at an empty file.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added

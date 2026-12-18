@@ -37,6 +37,8 @@ pub enum FileRequest {
         /// The standard MIDI file.
         data: Vec<u8>,
     },
+    /// Pick a folder for the sample browser; pass it to [`Shell::add_sample_folder`].
+    ChooseSampleFolder,
 }
 
 #[derive(Debug, Default)]

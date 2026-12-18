@@ -140,6 +140,11 @@ impl NomusApp {
                         .notify(format!("Could not read {name}: {e}"), true),
                 }
             }
+            FileRequest::ChooseSampleFolder => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.shell.add_sample_folder(dir);
+                }
+            }
             FileRequest::ExportMidi { name, data } => {
                 let Some(mut path) = rfd::FileDialog::new()
                     .add_filter("MIDI file", &["mid"])
@@ -220,6 +225,14 @@ impl NomusApp {
                     return;
                 };
                 match rec.finish() {
+                    // Stopped during the count-in (or right away): nothing was recorded,
+                    // so no clip that would point at an empty file.
+                    Ok(take) if take.seconds() < 0.05 => {
+                        let _ = std::fs::remove_file(&take.path);
+                        self.shell.cancel_audio_take();
+                        self.shell
+                            .notify("Stopped before recording started: nothing saved", false);
+                    }
                     Ok(take) => {
                         self.shell.add_recorded_clip(&take.path, take.seconds());
                         let mut msg = format!(
@@ -433,6 +446,29 @@ fn sample_root() -> Option<PathBuf> {
     )
 }
 
+/// Common folders for the browser's folder menu.
+fn sample_places(recordings: Option<PathBuf>) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    if let Some(dirs) = directories::UserDirs::new() {
+        let named = [
+            ("Music", dirs.audio_dir()),
+            ("Downloads", dirs.download_dir()),
+            ("Desktop", dirs.desktop_dir()),
+            ("Documents", dirs.document_dir()),
+            ("Home", Some(dirs.home_dir())),
+        ];
+        for (name, dir) in named {
+            if let Some(d) = dir {
+                out.push((name.to_owned(), d.to_path_buf()));
+            }
+        }
+    }
+    if let Some(r) = recordings {
+        out.push(("Recordings".to_owned(), r));
+    }
+    out
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -481,6 +517,7 @@ fn main() -> Result<()> {
             }
             shell.load_settings(&cc.egui_ctx, session.settings().as_deref());
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
+            shell.set_sample_places(sample_places(session.recordings_dir()));
             shell.set_plugin_backend(Box::new(plugins::ClapBackend::default()));
             // A project given on the command line (double-click on a .nomus file) wins
             // over crash recovery.

@@ -189,6 +189,16 @@ pub enum Glyph {
     Record,
     /// Metronome (a tick on a small pyramid).
     Metronome,
+    /// Gear (settings).
+    Gear,
+    /// Folder.
+    Folder,
+    /// Arrow up (parent folder).
+    Up,
+    /// Four dots growing (count-in).
+    CountIn,
+    /// A window with its bottom part filled (bottom panel).
+    Dock,
 }
 
 /// A square icon button drawing `glyph`; `active` fills it with the accent.
@@ -212,7 +222,12 @@ pub fn glyph_button(
         (_, true) => palette.accent_pulse,
         _ => palette.text_primary,
     };
-    let inner = rect.shrink(size * 0.3);
+    paint_glyph(painter, glyph, rect.shrink(size * 0.3), fg);
+    response
+}
+
+/// Draws `glyph` inside `inner` in `fg`.
+fn paint_glyph(painter: &egui::Painter, glyph: Glyph, inner: Rect, fg: Color32) {
     match glyph {
         Glyph::Play => {
             let pts = vec![
@@ -249,8 +264,62 @@ pub fn glyph_button(
                 Stroke::new(1.5, fg),
             );
         }
+        Glyph::Gear => {
+            let c = inner.center();
+            let r = inner.width() * 0.5;
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                let d = vec2(a.cos(), a.sin());
+                painter.line_segment([c + d * r * 0.55, c + d * r * 1.05], Stroke::new(2.5, fg));
+            }
+            painter.circle_stroke(c, r * 0.62, Stroke::new(2.0, fg));
+            painter.circle_filled(c, r * 0.22, fg);
+        }
+        Glyph::Folder => {
+            let tab = Rect::from_min_size(
+                inner.left_top() + vec2(0.0, inner.height() * 0.08),
+                vec2(inner.width() * 0.45, inner.height() * 0.2),
+            );
+            painter.rect_filled(tab, CornerRadius::same(1), fg);
+            let body = Rect::from_min_max(
+                pos2(inner.left(), inner.top() + inner.height() * 0.22),
+                inner.right_bottom(),
+            );
+            painter.rect_filled(body, CornerRadius::same(1), fg);
+        }
+        Glyph::Up => {
+            let c = inner.center_top();
+            painter.line_segment([c, inner.center_bottom()], Stroke::new(1.8, fg));
+            painter.line_segment(
+                [c, pos2(inner.left(), inner.top() + inner.height() * 0.45)],
+                Stroke::new(1.8, fg),
+            );
+            painter.line_segment(
+                [c, pos2(inner.right(), inner.top() + inner.height() * 0.45)],
+                Stroke::new(1.8, fg),
+            );
+        }
+        Glyph::CountIn => {
+            for k in 0..4 {
+                let x = inner.left() + inner.width() * (k as f32 + 0.5) / 4.0;
+                let r = inner.width() * (0.06 + 0.025 * k as f32);
+                painter.circle_filled(pos2(x, inner.center().y), r, fg);
+            }
+        }
+        Glyph::Dock => {
+            painter.rect_stroke(
+                inner,
+                CornerRadius::same(1),
+                Stroke::new(1.5, fg),
+                egui::StrokeKind::Inside,
+            );
+            let bottom = Rect::from_min_max(
+                pos2(inner.left(), inner.top() + inner.height() * 0.55),
+                inner.right_bottom(),
+            );
+            painter.rect_filled(bottom, CornerRadius::same(1), fg);
+        }
     }
-    response
 }
 
 /// A small square toggle "LED" used for mute/solo indicators.

@@ -10,6 +10,9 @@ use nomus_engine::SampleData;
 
 use super::Shell;
 
+/// Height of the selected-file panel under the list.
+const INFO_H: f32 = 96.0;
+
 /// Most entries listed for one folder (keeps huge folders from stalling a frame).
 const MAX_ENTRIES: usize = 2_000;
 
@@ -56,6 +59,12 @@ pub(super) struct BrowserState {
     peaks: HashMap<PathBuf, Peaks>,
     /// File on the preview voice and the `egui` time its sound ends.
     previewing: Option<(PathBuf, f64)>,
+    /// Common folders offered in the folder menu (Music, Downloads, …), from the app.
+    places: Vec<(String, PathBuf)>,
+    /// Folders the user added with "Choose folder…" (remembered in the settings).
+    custom: Vec<PathBuf>,
+    /// The folder the browser was showing last time (from the settings).
+    saved_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for BrowserState {
@@ -70,12 +79,155 @@ impl std::fmt::Debug for BrowserState {
 
 impl Shell {
     /// Enables the sampler and browser. `root` is the folder the browser starts in.
+    /// Enables the sampler and browser. `root` is the folder the browser starts in,
+    /// unless the settings remember another one that still exists.
     pub fn set_sample_backend(&mut self, backend: Box<dyn SampleBackend>, root: Option<PathBuf>) {
         self.browser.backend = Some(backend);
+        let root = self
+            .browser
+            .saved_root
+            .clone()
+            .filter(|p| p.is_dir())
+            .or(root);
         self.browser.dir.clone_from(&root);
         self.browser.root = root;
         self.browser.entries = None;
         self.plan_dirty = true;
+    }
+
+    /// Common folders for the browser's folder menu, as (name, path).
+    pub fn set_sample_places(&mut self, places: Vec<(String, PathBuf)>) {
+        self.browser.places = places.into_iter().filter(|(_, p)| p.is_dir()).collect();
+    }
+
+    /// Opens `path` in the browser and keeps it in the folder menu (a folder the user
+    /// picked with "Choose folder…").
+    pub fn add_sample_folder(&mut self, path: PathBuf) {
+        if !self.browser.custom.contains(&path) {
+            self.browser.custom.push(path.clone());
+        }
+        self.open_sample_root(path);
+    }
+
+    /// Shows `path` as the browser's top folder.
+    fn open_sample_root(&mut self, path: PathBuf) {
+        self.stop_preview();
+        self.browser.root = Some(path.clone());
+        self.browser.dir = Some(path.clone());
+        self.browser.saved_root = Some(path);
+        self.browser.entries = None;
+        self.keys.settings_changed = true;
+    }
+
+    /// The browser's settings lines: its folder and the folders the user added.
+    pub(super) fn browser_settings(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        if let Some(root) = self
+            .browser
+            .root
+            .as_ref()
+            .or(self.browser.saved_root.as_ref())
+        {
+            let _ = writeln!(out, "sample_root = {}", root.display());
+        }
+        for f in &self.browser.custom {
+            let _ = writeln!(out, "sample_folder = {}", f.display());
+        }
+        out
+    }
+
+    /// Restores [`Shell::browser_settings`].
+    pub(super) fn load_browser_settings(&mut self, text: &str) {
+        let values = |key: &str| {
+            text.lines()
+                .filter_map(|l| {
+                    let (k, v) = l.split_once('=')?;
+                    (k.trim() == key).then(|| PathBuf::from(v.trim()))
+                })
+                .collect::<Vec<_>>()
+        };
+        self.browser.custom = values("sample_folder");
+        self.browser.saved_root = values("sample_root").pop();
+    }
+
+    /// The Settings window's list of added sample folders.
+    pub(super) fn sample_folder_settings(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        if let Some(root) = &self.browser.root {
+            ui.label(
+                RichText::new(format!("Browsing: {}", root.display()))
+                    .size(11.0)
+                    .color(p.text_muted),
+            );
+        }
+        let mut remove = None;
+        for path in &self.browser.custom {
+            ui.horizontal(|ui| {
+                ui.label(path.display().to_string());
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(path.clone());
+                }
+            });
+        }
+        if let Some(path) = remove {
+            self.browser.custom.retain(|p| *p != path);
+            self.keys.settings_changed = true;
+        }
+        if ui.button("Add folder…").clicked() {
+            self.files.request = Some(super::FileRequest::ChooseSampleFolder);
+        }
+    }
+
+    /// The folder menu: common places, added folders, and "Choose folder…".
+    fn folder_menu(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let r = super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Folder, false, 22.0)
+            .on_hover_text("Choose the folder to browse");
+        let mut open = None;
+        let mut remove = None;
+        egui::Popup::menu(&r).show(|ui| {
+            ui.set_min_width(200.0);
+            for (name, path) in &self.browser.places {
+                if ui
+                    .button(name.as_str())
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                {
+                    open = Some(path.clone());
+                }
+            }
+            if !self.browser.custom.is_empty() {
+                ui.separator();
+            }
+            for path in &self.browser.custom {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into(),
+                );
+                let b = ui.button(name).on_hover_text(path.display().to_string());
+                if b.clicked() {
+                    open = Some(path.clone());
+                }
+                b.context_menu(|ui| {
+                    if ui.button("Remove from list").clicked() {
+                        remove = Some(path.clone());
+                        ui.close();
+                    }
+                });
+            }
+            ui.separator();
+            if ui.button("Choose folder…").clicked() {
+                self.files.request = Some(super::FileRequest::ChooseSampleFolder);
+            }
+        });
+        if let Some(path) = open {
+            self.open_sample_root(path);
+        }
+        if let Some(path) = remove {
+            self.browser.custom.retain(|p| *p != path);
+            self.keys.settings_changed = true;
+        }
     }
 
     /// Absolute path of a sampler `path`, which may be relative to the project file.
@@ -221,6 +373,80 @@ impl Shell {
             .is_some_and(|b| b.is_audio_file(path))
     }
 
+    /// The selected file: its name, length and format, and its waveform with the
+    /// preview position. Click the waveform to listen.
+    fn file_info(&mut self, ui: &mut Ui, now: f64) {
+        let p = self.palette;
+        let Some(path) = self.browser.selected.clone() else {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Click a file to listen. Drag it onto a track to use it.")
+                    .color(p.text_muted)
+                    .size(11.0),
+            );
+            return;
+        };
+        let Some(sample) = self.sample(&path) else {
+            return;
+        };
+        ui.separator();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        ui.add(egui::Label::new(RichText::new(name).color(p.text_primary).size(12.0)).truncate());
+        ui.label(
+            RichText::new(format!(
+                "{}  ·  {} Hz",
+                super::format_time(f64::from(sample.seconds())),
+                sample.sample_rate
+            ))
+            .monospace()
+            .size(10.0)
+            .color(p.text_muted),
+        );
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, egui::CornerRadius::same(4), p.bg_raised);
+        if let Some(peaks) = self.peaks(&path) {
+            let w = rect.width().max(1.0);
+            let per = peaks.len() as f32 / w;
+            for i in 0..w as usize {
+                let a = (i as f32 * per) as usize;
+                let b = (((i + 1) as f32 * per) as usize).clamp(a + 1, peaks.len().max(a + 1));
+                let peak = peaks
+                    .get(a..b.min(peaks.len()))
+                    .map_or(0.0, |s| s.iter().fold(0.0f32, |m, v| m.max(*v)));
+                let x = rect.left() + i as f32;
+                let h = (peak * (rect.height() / 2.0 - 2.0)).max(0.5);
+                painter.line_segment(
+                    [
+                        egui::pos2(x, rect.center().y - h),
+                        egui::pos2(x, rect.center().y + h),
+                    ],
+                    egui::Stroke::new(1.0, p.accent_ion),
+                );
+            }
+        }
+        if let Some((playing, end)) = &self.browser.previewing
+            && *playing == path
+        {
+            let len = f64::from(sample.seconds()).max(1e-3);
+            let t = ((now - (end - len)) / len).clamp(0.0, 1.0) as f32;
+            let x = rect.left() + t * rect.width();
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.5, p.accent_pulse),
+            );
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        if resp.on_hover_text("Click to listen").clicked() {
+            self.preview(&path, now);
+        }
+    }
+
     /// The file currently selected in the browser.
     pub(super) fn selected_sample(&self) -> Option<&Path> {
         self.browser.selected.as_deref()
@@ -281,35 +507,35 @@ impl Shell {
         let mut go_to = None;
         let mut stop = false;
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!at_root, egui::Button::new("..").small())
-                .on_hover_text("Parent folder")
-                .clicked()
-            {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            self.folder_menu(ui);
+            let up = ui
+                .add_enabled_ui(!at_root, |ui| {
+                    super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Up, false, 22.0)
+                })
+                .inner
+                .on_hover_text("Up one folder");
+            if up.clicked() && !at_root {
                 go_to = dir.parent().map(Path::to_path_buf);
             }
-            let name = dir
-                .file_name()
-                .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
-            ui.label(RichText::new(name).color(p.text_primary).strong())
-                .on_hover_text(dir.display().to_string());
             // Always there, so the list never moves under the pointer.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let on = previewing.is_some();
-                let b = egui::Button::new(RichText::new("Stop").size(11.0).color(if on {
-                    p.bg_base
-                } else {
-                    p.text_muted
-                }))
-                .fill(if on { p.accent_ion } else { p.bg_raised })
-                .small();
-                if ui
-                    .add_enabled(on, b)
-                    .on_hover_text("Stop the preview (Esc, or click the file again)")
-                    .clicked()
-                {
+                let b = super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Stop, on, 22.0)
+                    .on_hover_text("Stop the preview (Esc, or click the file again)");
+                if b.clicked() && on {
                     stop = true;
                 }
+                let name = dir
+                    .file_name()
+                    .map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(name).color(p.text_primary).strong())
+                            .truncate(),
+                    )
+                    .on_hover_text(dir.display().to_string());
+                });
             });
         });
         let entries = self.browser.entries.clone().unwrap_or_default();
@@ -317,8 +543,8 @@ impl Shell {
         let mut add = None;
         let mut to_playlist = None;
         egui::ScrollArea::vertical()
-            .max_height(ui.available_height())
-            .auto_shrink([false, true])
+            .max_height((ui.available_height() - INFO_H).max(80.0))
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if entries.is_empty() {
                     ui.label(RichText::new("No audio files here.").color(p.text_muted));
@@ -370,6 +596,7 @@ impl Shell {
                     });
                 }
             });
+        self.file_info(ui, now);
         // The file follows the pointer while it is dragged.
         if let Some(payload) = egui::DragAndDrop::payload::<DraggedSample>(ui.ctx())
             && let Some(pos) = ui.ctx().pointer_interact_pos()

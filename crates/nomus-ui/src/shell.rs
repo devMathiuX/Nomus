@@ -258,6 +258,8 @@ pub struct Shell {
     browser_open: bool,
     about_open: bool,
     settings_open: bool,
+    /// View shown in the bottom panel under the main one (`None` = closed).
+    dock: Option<Tab>,
     /// `egui` time of the current frame.
     frame_time: f64,
     /// The user asked to check for updates (from the About window).
@@ -298,6 +300,12 @@ pub struct Shell {
     keys: keys::KeysState,
 }
 
+/// `seconds` as `m:ss.cc` (minutes, seconds, hundredths).
+pub(crate) fn format_time(seconds: f64) -> String {
+    let cs = (seconds.max(0.0) * 100.0).round() as u64;
+    format!("{}:{:02}.{:02}", cs / 6000, (cs / 100) % 60, cs % 100)
+}
+
 /// Consumes a bare key press used as a shortcut, unless a text field (or another widget
 /// that takes typing) has keyboard focus.
 pub(crate) fn plain_key(ui: &Ui, key: Key) -> bool {
@@ -323,6 +331,7 @@ impl Shell {
             browser_open: true,
             about_open: false,
             settings_open: false,
+            dock: Some(Tab::ChannelRack),
             frame_time: 0.0,
             update_check_requested: false,
             reduce_motion: false,
@@ -507,7 +516,7 @@ impl Shell {
         } else {
             self.stop_preview();
             if self.song_mode {
-                self.playlist.play_from = self.playlist.marker;
+                self.playlist.play_from = self.playlist.marker.floor() as u32;
                 self.plan_dirty = true;
             }
             self.start_transport(now, 0);
@@ -515,17 +524,31 @@ impl Shell {
     }
 
     /// Starts the engine from the beginning of the plan after `count_in` steps of clicks.
+    /// In song mode playback starts exactly at the marker (between steps too), unless a
+    /// loop region or a take decides the start.
     fn start_transport(&mut self, now: f64, count_in: u32) {
+        let into = if self.song_mode
+            && self.project.playlist.loop_region.is_none()
+            && !self.is_recording_audio()
+        {
+            (self.playlist.marker - f64::from(self.playlist.play_from)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         self.transport = Transport {
             playing: true,
             started_at: now,
-            steps_at: -f64::from(count_in),
+            steps_at: into - f64::from(count_in),
         };
         self.sync_engine();
         if count_in > 0 {
             self.send(EngineCommand::CountIn(count_in));
         }
-        self.send(EngineCommand::Play);
+        if into > 0.0 {
+            self.send(EngineCommand::PlayFrom(into));
+        } else {
+            self.send(EngineCommand::Play);
+        }
     }
 
     fn undo(&mut self) {
@@ -585,18 +608,14 @@ impl Shell {
             .show(ui, |ui| {
                 self.tabs(ui);
                 ui.add_space(6.0);
+                self.dock_panel(ui, beat);
                 let framed = egui::Frame::new()
                     .fill(self.palette.bg_surface)
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(12.0)
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
-                        match self.tab {
-                            Tab::ChannelRack => self.channel_rack(ui, beat),
-                            Tab::PianoRoll => self.piano_roll(ui, beat),
-                            Tab::Playlist => self.playlist(ui, beat),
-                            Tab::Mixer => self.mixer(ui),
-                        }
+                        self.view(ui, self.tab, beat);
                     });
                 // A file dragged from the browser onto the Channel Rack: a sampler channel.
                 if self.tab == Tab::ChannelRack
@@ -720,27 +739,11 @@ impl Shell {
             self.time_signature(ui);
             self.swing_knob(ui);
 
-            let steps = if self.song_mode {
-                self.song_step(beat)
-                    .unwrap_or(f64::from(self.playlist.play_from))
-                    .floor() as u64
-            } else {
-                (beat * 4.0).floor() as u64
-            };
-            let bar = steps / 16 + 1;
-            let beat_in_bar = (steps / 4) % 4 + 1;
-            let step = steps % 4 + 1;
-            ui.label(
-                RichText::new(format!("{bar:>3}:{beat_in_bar}:{step}"))
-                    .font(FontId::monospace(18.0))
-                    .color(p.text_primary),
-            )
-            .on_hover_text("Bar : beat : step");
+            self.position_display(ui, beat);
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("Settings")
-                    .on_hover_text("Theme, motion and keyboard shortcuts")
+                if widgets::glyph_button(ui, &p, Glyph::Gear, self.settings_open, 26.0)
+                    .on_hover_text("Settings: theme, sample folders, keyboard shortcuts")
                     .clicked()
                 {
                     self.settings_open = !self.settings_open;
@@ -791,6 +794,35 @@ impl Shell {
                 }
             });
         });
+    }
+
+    /// The song position: minutes:seconds, then bar:beat:step.
+    fn position_display(&self, ui: &mut Ui, beat: f64) {
+        let p = self.palette;
+        let at = if self.song_mode {
+            self.song_step(beat)
+                .unwrap_or(f64::from(self.playlist.play_from))
+        } else {
+            (beat * 4.0).max(0.0)
+        };
+        // Time first (minutes:seconds.hundredths), then bar:beat:step.
+        ui.label(
+            RichText::new(format_time(self.steps_to_seconds(at)))
+                .font(FontId::monospace(18.0))
+                .color(p.text_primary),
+        )
+        .on_hover_text("Song position (minutes : seconds)");
+        let steps = at.floor() as u64;
+        let per_bar = u64::from(self.project.time_signature.numerator.max(1)) * 4;
+        let bar = steps / per_bar + 1;
+        let beat_in_bar = (steps % per_bar) / 4 + 1;
+        let step = steps % 4 + 1;
+        ui.label(
+            RichText::new(format!("{bar}:{beat_in_bar}:{step}"))
+                .font(FontId::monospace(12.0))
+                .color(p.text_muted),
+        )
+        .on_hover_text("Bar : beat : step");
     }
 
     /// Live tempo preview while dragging; one undoable edit per gesture or typed value.
@@ -908,12 +940,100 @@ impl Shell {
                     self.keys.settings_changed = true;
                 }
                 ui.add_space(8.0);
+                ui.label(
+                    RichText::new("SAMPLE FOLDERS")
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
+                self.sample_folder_settings(ui);
+                ui.add_space(8.0);
                 ui.label(RichText::new("KEYBOARD").size(11.0).color(p.text_muted));
                 if ui.button("Keyboard shortcuts…").clicked() {
                     self.keys.open = true;
                 }
             });
         self.settings_open = open;
+    }
+
+    fn view(&mut self, ui: &mut Ui, tab: Tab, beat: f64) {
+        match tab {
+            Tab::ChannelRack => self.channel_rack(ui, beat),
+            Tab::PianoRoll => self.piano_roll(ui, beat),
+            Tab::Playlist => self.playlist(ui, beat),
+            Tab::Mixer => self.mixer(ui),
+        }
+    }
+
+    /// The bottom panel: a second view under the main one (like the Channel Rack under
+    /// the Playlist), so both can be used at once. Resizable; closes from its header.
+    fn dock_panel(&mut self, ui: &mut Ui, beat: f64) {
+        let Some(mut dock) = self.dock else {
+            return;
+        };
+        if dock == self.tab {
+            // Show another view for now; the choice comes back with the next main view.
+            dock = [Tab::ChannelRack, Tab::Playlist, Tab::Mixer, Tab::PianoRoll]
+                .into_iter()
+                .find(|t| *t != self.tab)
+                .unwrap_or(Tab::ChannelRack);
+        }
+        let p = self.palette;
+        let shown = egui::Panel::bottom("dock")
+            .resizable(true)
+            .default_size(250.0)
+            .min_size(120.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_surface)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 12,
+                        top: 6,
+                        bottom: 10,
+                    })
+                    .outer_margin(egui::Margin {
+                        top: 6,
+                        ..Default::default()
+                    }),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for t in Tab::ALL.into_iter().filter(|t| *t != self.tab) {
+                        let on = t == dock;
+                        // `dock` is what is shown (it may stand in for the choice).
+                        let text = RichText::new(t.label()).size(11.0).color(if on {
+                            p.text_primary
+                        } else {
+                            p.text_muted
+                        });
+                        if ui.selectable_label(on, text).clicked() {
+                            self.dock = Some(t);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("x")
+                            .on_hover_text("Close the bottom panel")
+                            .clicked()
+                        {
+                            self.dock = None;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if let Some(chosen) = self.dock {
+                    let shown = if chosen == self.tab { dock } else { chosen };
+                    self.view(ui, shown, beat);
+                }
+            });
+        if dock == Tab::ChannelRack
+            && let Some(payload) = shown
+                .response
+                .dnd_release_payload::<browser::DraggedSample>()
+        {
+            self.add_sampler_channel(&payload.0);
+        }
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
@@ -956,6 +1076,15 @@ impl Shell {
                     self.tab = t;
                 }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let open = self.dock.is_some();
+                if widgets::glyph_button(ui, &p, Glyph::Dock, open, 24.0)
+                    .on_hover_text("Bottom panel: a second view under this one")
+                    .clicked()
+                {
+                    self.dock = if open { None } else { Some(Tab::ChannelRack) };
+                }
+            });
         });
     }
 

@@ -252,6 +252,57 @@ fn stopping_silences_audio_clips() {
 }
 
 #[test]
+fn playing_from_inside_an_audio_clip_starts_at_the_matching_point() {
+    // A clip from step 0 whose file is silent for its first 15 000 frames (2.5 steps at
+    // 120 BPM), then loud.
+    let mut p = Project::new();
+    Command::SetClips(vec![nomus_core::Clip {
+        track: 0,
+        start: 0,
+        length: 16,
+        source: nomus_core::ClipSource::Audio {
+            path: "a.wav".into(),
+        },
+    }])
+    .apply(&mut p)
+    .unwrap();
+    let mut left = vec![0.0; 15_000];
+    left.resize(96_000, 0.5);
+    let file = std::sync::Arc::new(nomus_dsp::SampleData {
+        right: left.clone(),
+        left,
+        sample_rate: 48_000,
+    });
+    let render = |at: f64| {
+        let plan = RenderPlan::compile_song(&p, &|_| Some(file.clone()));
+        let (mut engine, mut handle) = Engine::new(SR);
+        handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+        handle.send(EngineCommand::PlayFrom(at)).unwrap();
+        let mut out = vec![0.0f32; 0];
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        for _ in 0..20 {
+            assert_no_alloc(|| engine.process(&mut l, &mut r));
+            out.extend_from_slice(&l);
+        }
+        out
+    };
+    let from_2_5 = render(2.5);
+    assert!(
+        from_2_5[..256].iter().any(|s| s.abs() > 0.05),
+        "loud at once"
+    );
+    let from_2 = render(2.0);
+    assert!(
+        from_2[..2_900].iter().all(|s| s.abs() < 1e-4),
+        "silent part first"
+    );
+    assert!(
+        from_2[3_100..3_400].iter().any(|s| s.abs() > 0.05),
+        "then loud"
+    );
+}
+
+#[test]
 fn synth_steps_sound_and_release_within_the_step() {
     let mut p = Project::new();
     let ch = nomus_core::Channel::new(
