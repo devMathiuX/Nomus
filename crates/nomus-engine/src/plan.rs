@@ -127,7 +127,7 @@ fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
             AutomationTarget::MixerVolume(t) if t <= MIXER_INSERTS => {
                 (LaneTarget::Mixer(usize::from(t)), false)
             }
-            AutomationTarget::MixerVolume(_) => continue,
+            AutomationTarget::MixerVolume(_) | AutomationTarget::PluginParam { .. } => continue,
         };
         let len = u64::from(clip.length) * u64::from(TICKS_PER_STEP);
         let pts = points
@@ -141,25 +141,8 @@ fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
         }
     }
     let mut lanes: Vec<PlanLane> = Vec::new();
-    for (target, is_pan, mut pts) in curves {
-        pts.sort_by_key(|p| p.0);
-        let mut plan_pts = Vec::new();
-        let before = pts.partition_point(|p| p.0 <= from);
-        if before > 0 {
-            // The value at `from`, as the song would have it there.
-            let (t0, v0) = pts[before - 1];
-            let v = pts.get(before).map_or(v0, |&(t1, v1)| {
-                let f = (from - t0) as f32 / (t1 - t0).max(1) as f32;
-                v0 + (v1 - v0) * f
-            });
-            plan_pts.push((0, v));
-        }
-        plan_pts.extend(
-            pts[before..]
-                .iter()
-                .take_while(|p| p.0 < to)
-                .map(|&(t, v)| ((t - from) as u32, v)),
-        );
+    for (target, is_pan, pts) in curves {
+        let plan_pts = window(pts, from, to);
         if plan_pts.is_empty() {
             continue;
         }
@@ -195,6 +178,80 @@ fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
         }
     }
     lanes
+}
+
+/// Song-tick points, cut to `from..to` and moved to plan ticks. The value the song has
+/// at `from` becomes a point at tick 0.
+fn window(mut pts: Vec<(u64, f32)>, from: u64, to: u64) -> Vec<(u32, f32)> {
+    pts.sort_by_key(|p| p.0);
+    let mut out = Vec::new();
+    let before = pts.partition_point(|p| p.0 <= from);
+    if before > 0 {
+        let (t0, v0) = pts[before - 1];
+        let v = pts.get(before).map_or(v0, |&(t1, v1)| {
+            let f = (from - t0) as f32 / (t1 - t0).max(1) as f32;
+            v0 + (v1 - v0) * f
+        });
+        out.push((0, v));
+    }
+    out.extend(
+        pts[before..]
+            .iter()
+            .take_while(|p| p.0 < to)
+            .map(|&(t, v)| ((t - from) as u32, v)),
+    );
+    out
+}
+
+/// Compiles the Playlist's plugin-parameter automation for the plan range `from..to`.
+fn song_params(project: &Project, from: u64, to: u64) -> Vec<PlanParam> {
+    use nomus_core::{AutomationTarget, ClipSource, PluginOwner};
+    type Curve = ((ParamOwner, u32), Vec<(u64, f32)>);
+    let mut curves: Vec<Curve> = Vec::new();
+    for clip in &project.playlist.clips {
+        let ClipSource::Automation {
+            target: AutomationTarget::PluginParam { owner, param },
+            points,
+        } = &clip.source
+        else {
+            continue;
+        };
+        let start = u64::from(clip.start) * u64::from(TICKS_PER_STEP);
+        if start >= to {
+            continue;
+        }
+        let owner = match *owner {
+            PluginOwner::Channel(id) => ParamOwner::Channel(id),
+            PluginOwner::Slot { track, slot }
+                if track <= MIXER_INSERTS && usize::from(slot) < FX_SLOTS =>
+            {
+                ParamOwner::Slot(usize::from(track) * FX_SLOTS + usize::from(slot))
+            }
+            PluginOwner::Slot { .. } => continue,
+        };
+        let len = u64::from(clip.length) * u64::from(TICKS_PER_STEP);
+        let pts = points
+            .iter()
+            .filter(|p| u64::from(p.tick) < len)
+            .map(|p| (start + u64::from(p.tick), p.normalized()));
+        let key = (owner, *param);
+        if let Some(c) = curves.iter_mut().find(|c| c.0 == key) {
+            c.1.extend(pts);
+        } else {
+            curves.push((key, pts.collect()));
+        }
+    }
+    curves
+        .into_iter()
+        .filter_map(|((owner, param), pts)| {
+            let points = window(pts, from, to);
+            (!points.is_empty()).then_some(PlanParam {
+                owner,
+                param,
+                points,
+            })
+        })
+        .collect()
 }
 
 fn pan_gains(volume: f32, pan: f32) -> (f32, f32) {
@@ -296,6 +353,37 @@ pub struct RenderPlan {
     pub mixer: PlanMixer,
     /// Automated gains (song mode), applied by the engine as the transport moves.
     pub automation: Vec<PlanLane>,
+    /// Automated plugin parameters (song mode).
+    pub params: Vec<PlanParam>,
+}
+
+/// Which plugin a [`PlanParam`] drives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamOwner {
+    /// The plugin instrument of a channel.
+    Channel(ChannelId),
+    /// The effect plugin of mixer slot `track * FX_SLOTS + slot`.
+    Slot(usize),
+}
+
+/// One automated plugin parameter: points are `(tick in the plan, normalized value
+/// 0.0..=1.0)`, sorted by tick. The engine maps values onto the parameter's range.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanParam {
+    /// The plugin.
+    pub owner: ParamOwner,
+    /// CLAP parameter id.
+    pub param: u32,
+    /// The curve (never empty).
+    pub points: Vec<(u32, f32)>,
+}
+
+impl PlanParam {
+    /// The normalized value at `tick` (the first point's value before it). Allocation-free.
+    pub fn value(&self, tick: f64) -> f32 {
+        let first = self.points.first().map_or(0.0, |p| p.1);
+        curve_value(&self.points, tick, first)
+    }
 }
 
 /// What an automation lane drives.
@@ -365,6 +453,7 @@ impl Default for RenderPlan {
             channels: Vec::new(),
             mixer: PlanMixer::default(),
             automation: Vec::new(),
+            params: Vec::new(),
         }
     }
 }
@@ -506,6 +595,7 @@ impl RenderPlan {
             channels,
             mixer: plan_mixer(project),
             automation: Vec::new(),
+            params: Vec::new(),
         }
     }
 }
@@ -646,6 +736,7 @@ impl RenderPlan {
             channels,
             mixer: plan_mixer(project),
             automation: song_automation(project, tick(from), tick(to)),
+            params: song_params(project, tick(from), tick(to)),
         }
     }
 }

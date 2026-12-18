@@ -18,6 +18,6 @@ pub use model::{
     AUTOMATION_MAX, AutomationPoint, AutomationTarget, Channel, ChannelId, Clip, ClipSource, Color,
     DEFAULT_STEPS, DrumVoice, Effect, FX_SLOTS, Instrument, MAX_BPM, MAX_KEY, MAX_STEPS, MIN_BPM,
     MIXER_INSERTS, Mixer, MixerTrack, Note, NoteRow, Oscillator, PLAYLIST_TRACKS, Pattern,
-    PatternId, Playlist, PluginState, Project, Step, StepRow, SynthParams, TICKS_PER_STEP,
-    TimeSignature, Waveform, normalize_clips, normalize_notes, normalize_points,
+    PatternId, Playlist, PluginOwner, PluginState, Project, Step, StepRow, SynthParams,
+    TICKS_PER_STEP, TimeSignature, Waveform, normalize_clips, normalize_notes, normalize_points,
 };

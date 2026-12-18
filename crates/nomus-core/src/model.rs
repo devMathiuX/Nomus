@@ -601,6 +601,27 @@ pub enum AutomationTarget {
     ChannelPan(ChannelId),
     /// A mixer track's volume (`0` = master).
     MixerVolume(u8),
+    /// A CLAP plugin parameter, over the parameter's whole range.
+    PluginParam {
+        /// The plugin.
+        owner: PluginOwner,
+        /// CLAP parameter id.
+        param: u32,
+    },
+}
+
+/// Where a plugin lives: a plugin channel or an effect slot of the mixer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PluginOwner {
+    /// The instrument of a plugin channel.
+    Channel(ChannelId),
+    /// The effect in a mixer slot.
+    Slot {
+        /// Mixer track (`0` = master).
+        track: u8,
+        /// Slot `0..FX_SLOTS`.
+        slot: u8,
+    },
 }
 
 impl AutomationTarget {
@@ -610,6 +631,7 @@ impl AutomationTarget {
         match self {
             Self::ChannelVolume(_) | Self::MixerVolume(_) => n * 1.25,
             Self::ChannelPan(_) => n * 2.0 - 1.0,
+            Self::PluginParam { .. } => n,
         }
     }
 
@@ -618,6 +640,7 @@ impl AutomationTarget {
         match self {
             Self::ChannelVolume(_) | Self::MixerVolume(_) => value / 1.25,
             Self::ChannelPan(_) => f32::midpoint(value, 1.0),
+            Self::PluginParam { .. } => value,
         }
         .clamp(0.0, 1.0)
     }

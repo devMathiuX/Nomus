@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{RichText, Ui};
-use nomus_core::{Channel, ChannelId, Command, Effect, FX_SLOTS, Instrument};
+use nomus_core::{
+    AutomationTarget, Channel, ChannelId, Command, Effect, FX_SLOTS, Instrument, PluginOwner,
+};
 use nomus_engine::{EngineCommand, OfflinePlugins, PlanVoice, PluginVoice, RenderPlan};
 
 use super::Shell;
@@ -24,6 +26,17 @@ pub struct PluginListing {
     pub instrument: bool,
     /// `true` for audio effects (used in mixer slots).
     pub effect: bool,
+}
+
+/// An automatable plugin parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamListing {
+    /// CLAP parameter id.
+    pub id: u32,
+    /// Display name.
+    pub name: String,
+    /// Default value, normalized `0.0..=1.0` over the parameter's range.
+    pub default: f32,
 }
 
 /// Finds and runs plugins. Implemented by the app (on top of `nomus-plugins`), so the UI
@@ -54,6 +67,11 @@ pub trait PluginBackend {
     /// Main-thread housekeeping for every instance (timers, callbacks, closed
     /// windows). Returns how soon it wants to run again, if at all.
     fn tick(&mut self) -> Option<std::time::Duration>;
+    /// The automatable parameters of instance `tag`.
+    fn params(&mut self, tag: u64) -> Vec<ParamListing> {
+        let _ = tag;
+        Vec::new()
+    }
 }
 
 /// Plugin state owned by the shell.
@@ -70,6 +88,12 @@ pub(super) struct PluginState {
     fx_installed: HashMap<(u8, usize), (String, u64)>,
     /// Effect plugins that failed to start, not retried until the next scan.
     fx_failed: HashSet<((u8, usize), String)>,
+    /// Parameters per instance tag, read once.
+    params: HashMap<u64, Vec<ParamListing>>,
+    /// Parameter names by plugin and id, for automation clip titles.
+    pub(super) param_names: HashMap<(PluginOwner, u32), String>,
+    /// Parameter picked in each plugin window.
+    param_pick: HashMap<PluginOwner, usize>,
     /// Whether the browser shows plugins instead of samples.
     pub(super) showing: bool,
 }
@@ -393,7 +417,7 @@ impl Shell {
     /// Editor controls for the plugin channel `channel`, shown in its instrument window.
     pub(super) fn plugin_editor_controls(&mut self, ui: &mut Ui, channel: ChannelId, title: &str) {
         let tag = self.plugins.installed.get(&channel).map(|(_, t)| *t);
-        self.editor_controls(ui, tag, title);
+        self.editor_controls(ui, tag, title, PluginOwner::Channel(channel));
     }
 
     /// Editor controls for the effect plugin in mixer slot (`track`, `slot`).
@@ -409,24 +433,26 @@ impl Shell {
             .fx_installed
             .get(&(track, slot))
             .map(|(_, t)| *t);
-        self.editor_controls(ui, tag, title);
+        let owner = PluginOwner::Slot {
+            track,
+            slot: slot as u8,
+        };
+        self.editor_controls(ui, tag, title, owner);
     }
 
-    fn editor_controls(&mut self, ui: &mut Ui, tag: Option<u64>, title: &str) {
+    fn editor_controls(&mut self, ui: &mut Ui, tag: Option<u64>, title: &str, owner: PluginOwner) {
         let p = self.palette;
         let (Some(tag), Some(backend)) = (tag, self.plugins.backend.as_mut()) else {
             ui.label(RichText::new("Plugin not running.").color(p.state_warn));
             return;
         };
+        let mut error = None;
         if !backend.has_editor(tag) {
             ui.label(
                 RichText::new("This plugin's editor cannot be shown in its own window yet.")
                     .color(p.text_muted),
             );
-            return;
-        }
-        let mut error = None;
-        if backend.editor_open(tag) {
+        } else if backend.editor_open(tag) {
             if ui.button("Close editor").clicked() {
                 backend.close_editor(tag);
             }
@@ -437,6 +463,55 @@ impl Shell {
         }
         if let Some(e) = error {
             self.notify(e, true);
+        }
+        self.param_automation_controls(ui, tag, owner);
+    }
+
+    /// Parameter picker with an "Automate" button that adds an automation clip.
+    fn param_automation_controls(&mut self, ui: &mut Ui, tag: u64, owner: PluginOwner) {
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return;
+        };
+        let params = self
+            .plugins
+            .params
+            .entry(tag)
+            .or_insert_with(|| backend.params(tag))
+            .clone();
+        if params.is_empty() {
+            return;
+        }
+        for param in &params {
+            self.plugins
+                .param_names
+                .entry((owner, param.id))
+                .or_insert_with(|| param.name.clone());
+        }
+        let pick = self.plugins.param_pick.entry(owner).or_default();
+        *pick = (*pick).min(params.len() - 1);
+        let mut add = false;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(("param_pick", owner))
+                .width(180.0)
+                .selected_text(params[*pick].name.as_str())
+                .show_ui(ui, |ui| {
+                    for (i, param) in params.iter().enumerate() {
+                        ui.selectable_value(pick, i, param.name.as_str());
+                    }
+                });
+            add = ui
+                .button("Automate")
+                .on_hover_text("Adds an automation clip for this parameter to the Playlist")
+                .clicked();
+        });
+        if add {
+            let param = &params[*pick];
+            let target = AutomationTarget::PluginParam {
+                owner,
+                param: param.id,
+            };
+            self.add_automation_clip_at(target, param.default);
         }
     }
 

@@ -445,3 +445,257 @@ fn offline_renders_include_effect_plugins() {
     assert!(l[100] < 0.0, "effect applied in the export");
     assert_eq!(offline.inner.retired, 2, "instrument and effect came back");
 }
+
+/// Test effect with one automatable parameter, `Gain` (id 1, `0.0..=2.0`), applied to its
+/// input sample-accurately from parameter events.
+struct Gain;
+
+struct GainMain;
+
+struct GainProcessor {
+    gain: f64,
+}
+
+impl Plugin for Gain {
+    type AudioProcessor<'a> = GainProcessor;
+    type Shared<'a> = ();
+    type MainThread<'a> = GainMain;
+
+    fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&()>) {
+        builder.register::<clack_extensions::params::PluginParams>();
+    }
+}
+
+impl DefaultPluginFactory for Gain {
+    fn get_descriptor() -> PluginDescriptor {
+        PluginDescriptor::new("org.nomus.test.gain", "Gain").with_features([AUDIO_EFFECT, STEREO])
+    }
+
+    fn new_shared(_host: HostSharedHandle<'_>) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn new_main_thread<'a>(
+        _host: HostMainThreadHandle<'a>,
+        _shared: &'a (),
+    ) -> Result<GainMain, PluginError> {
+        Ok(GainMain)
+    }
+}
+
+impl PluginMainThread<'_, ()> for GainMain {}
+
+impl clack_extensions::params::PluginMainThreadParams for GainMain {
+    fn count(&self) -> u32 {
+        1
+    }
+
+    fn get_info(&self, index: u32, info: &mut clack_extensions::params::ParamInfoWriter) {
+        use clack_extensions::params::{ParamInfo, ParamInfoFlags};
+        if index == 0 {
+            info.set(&ParamInfo {
+                id: ClapId::new(1),
+                flags: ParamInfoFlags::IS_AUTOMATABLE,
+                cookie: clack_plugin::utils::Cookie::default(),
+                name: b"Gain",
+                module: b"",
+                min_value: 0.0,
+                max_value: 2.0,
+                default_value: 1.0,
+            });
+        }
+    }
+
+    fn get_value(&self, id: ClapId) -> Option<f64> {
+        (id == ClapId::new(1)).then_some(1.0)
+    }
+
+    fn value_to_text(
+        &self,
+        _id: ClapId,
+        value: f64,
+        writer: &mut clack_extensions::params::ParamDisplayWriter,
+    ) -> std::fmt::Result {
+        use std::fmt::Write;
+        write!(writer, "{value:.2}")
+    }
+
+    fn text_to_value(&self, _id: ClapId, text: &std::ffi::CStr) -> Option<f64> {
+        text.to_str().ok()?.parse().ok()
+    }
+
+    fn flush(&self, _input: &InputEvents, _output: &mut OutputEvents) {}
+}
+
+impl clack_extensions::params::PluginAudioProcessorParams for GainProcessor {
+    fn flush(&mut self, input: &InputEvents, _output: &mut OutputEvents) {
+        for e in input {
+            if let Some(CoreEventSpace::ParamValue(p)) = e.as_core_event() {
+                self.gain = p.value();
+            }
+        }
+    }
+}
+
+impl<'a> PluginAudioProcessor<'a, (), GainMain> for GainProcessor {
+    fn activate(
+        _host: HostAudioProcessorHandle<'a>,
+        _main_thread: &GainMain,
+        _shared: &'a (),
+        _config: PluginAudioConfiguration,
+    ) -> Result<Self, PluginError> {
+        Ok(Self { gain: 1.0 })
+    }
+
+    fn process(
+        &mut self,
+        _process: Process,
+        mut audio: Audio,
+        events: Events,
+    ) -> Result<ProcessStatus, PluginError> {
+        for e in events.input {
+            if let Some(CoreEventSpace::ParamValue(p)) = e.as_core_event() {
+                self.gain = p.value();
+            }
+        }
+        let g = self.gain as f32;
+        for mut port in audio.port_pairs() {
+            let Some(channels) = port.channels()?.into_f32() else {
+                continue;
+            };
+            for pair in channels {
+                match pair {
+                    ChannelPair::InputOutput(i, o) => {
+                        for (o, i) in o.iter_mut().zip(i) {
+                            *o = g * i;
+                        }
+                    }
+                    ChannelPair::InPlace(io) => io.iter_mut().for_each(|s| *s *= g),
+                    ChannelPair::OutputOnly(o) => o.fill(0.0),
+                    ChannelPair::InputOnly(_) => {}
+                }
+            }
+        }
+        Ok(ProcessStatus::Continue)
+    }
+}
+
+/// A held DC Gate note (8 steps, gate on every step) into insert 1, whose slot 1 is the
+/// Gain effect, with a clip moving Gain from 2.0 (first half) to 0.0 (second half).
+fn gain_automation_project() -> (ChannelId, RenderPlan) {
+    use nomus_core::{
+        AutomationPoint, AutomationTarget, Clip, ClipSource, PluginOwner, TICKS_PER_STEP,
+    };
+    let mut p = Project::new();
+    let id = ChannelId(p.next_id);
+    let mut channel = Channel::new(
+        id,
+        "DC Gate",
+        Instrument::Plugin {
+            id: "org.nomus.test.dcgate".into(),
+            name: "DC Gate".into(),
+            state: None,
+        },
+    );
+    channel.insert = 1;
+    Command::AddChannel {
+        index: 0,
+        channel,
+        rows: vec![],
+        notes: Vec::new(),
+    }
+    .apply(&mut p)
+    .unwrap();
+    let pat = p.patterns[0].id;
+    for step in 0..8 {
+        Command::toggle_step(&p, pat, id, step)
+            .unwrap()
+            .apply(&mut p)
+            .unwrap();
+    }
+    p.mixer.inserts[0].effects[0] = Some(nomus_core::Effect::Plugin {
+        id: "org.nomus.test.gain".into(),
+        name: "Gain".into(),
+        state: None,
+    });
+    let point = |tick, value| AutomationPoint { tick, value };
+    p.playlist.clips = vec![
+        Clip {
+            track: 0,
+            start: 0,
+            length: 8,
+            source: ClipSource::Pattern(pat),
+        },
+        Clip {
+            track: 1,
+            start: 0,
+            length: 8,
+            source: ClipSource::Automation {
+                target: AutomationTarget::PluginParam {
+                    owner: PluginOwner::Slot { track: 1, slot: 0 },
+                    param: 1,
+                },
+                points: vec![
+                    point(0, 1000),
+                    point(4 * TICKS_PER_STEP - 1, 1000),
+                    point(4 * TICKS_PER_STEP, 0),
+                ],
+            },
+        },
+    ];
+    (id, RenderPlan::compile_song(&p, &|_| None))
+}
+
+#[test]
+fn plugin_parameters_follow_automation_clips() {
+    let c = bundle_c_path(std::path::Path::new("/plugins/gain.clap")).unwrap();
+    let entry = PluginEntry::load_from_clack::<SinglePluginEntry<Gain>>(&c).unwrap();
+    let mut gain = HostedPlugin::new(entry, "org.nomus.test.gain").unwrap();
+    let params = gain.params();
+    assert_eq!(params.len(), 1);
+    assert_eq!((params[0].id, params[0].name.as_str()), (1, "Gain"));
+    assert_eq!(
+        (params[0].min, params[0].max, params[0].default),
+        (0.0, 2.0, 1.0)
+    );
+
+    let (id, plan) = gain_automation_project();
+    assert_eq!(plan.params.len(), 1);
+
+    let mut synth = hosted();
+    let (mut engine, mut handle) = Engine::new(SR);
+    let voice = PluginVoice::new(synth.activate(f64::from(SR)).unwrap(), 1);
+    let fx = PluginVoice::new(gain.activate(f64::from(SR)).unwrap(), 2)
+        .with_params(params.iter().map(|p| (p.id, p.min, p.max)));
+    handle
+        .send(EngineCommand::SetPlugin {
+            channel: id,
+            voice: Some(Box::new(voice)),
+        })
+        .unwrap();
+    handle
+        .send(EngineCommand::SetFxPlugin {
+            track: 1,
+            slot: 0,
+            voice: Some(Box::new(fx)),
+        })
+        .unwrap();
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    // 120 BPM: a step is 6000 frames.
+    let (mut l, mut r) = (vec![0.0f32; 36_000], vec![0.0f32; 36_000]);
+    for (l, r) in l.chunks_mut(128).zip(r.chunks_mut(128)) {
+        assert_no_alloc(|| engine.process(l, r));
+    }
+    let loud = l[1_000];
+    assert!(loud > 0.0, "gain 2.0 at the start");
+    assert!(
+        l[30_000] == 0.0,
+        "gain 0.0 in the second half: {}",
+        l[30_000]
+    );
+    assert!(
+        (l[3_000] - loud).abs() < 1e-6,
+        "steady through the first half"
+    );
+}

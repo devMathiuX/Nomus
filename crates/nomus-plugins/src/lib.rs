@@ -14,7 +14,9 @@ use thiserror::Error;
 mod editor;
 mod host;
 
-pub use host::{ClapProcessor, HostRequests, HostedPlugin, MAX_BLOCK, NoteEvent};
+pub use host::{
+    ClapProcessor, HostRequests, HostedPlugin, MAX_BLOCK, NoteEvent, ParamChange, ParamInfo,
+};
 
 /// What a plugin is for, from its CLAP features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

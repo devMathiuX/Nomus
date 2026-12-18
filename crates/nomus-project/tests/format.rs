@@ -211,6 +211,35 @@ fn effect_plugins_round_trip_with_their_state() {
 }
 
 #[test]
+fn plugin_parameter_automation_round_trips() {
+    use nomus_core::{AutomationPoint, AutomationTarget, Clip, ClipSource, PluginOwner};
+    let mut p = nomus_core::Project::new();
+    let clip = |owner| Clip {
+        track: 0,
+        start: 0,
+        length: 16,
+        source: ClipSource::Automation {
+            target: AutomationTarget::PluginParam { owner, param: 42 },
+            points: vec![AutomationPoint {
+                tick: 0,
+                value: 500,
+            }],
+        },
+    };
+    p.playlist.clips = vec![
+        clip(PluginOwner::Slot { track: 3, slot: 1 }),
+        // Dropped on load: the slot does not exist.
+        Clip {
+            track: 1,
+            ..clip(PluginOwner::Slot { track: 3, slot: 9 })
+        },
+    ];
+    let text = nomus_project::to_string(&p).unwrap();
+    let back = nomus_project::from_str(&text).unwrap();
+    assert_eq!(back.playlist.clips, p.playlist.clips[..1]);
+}
+
+#[test]
 fn automation_clips_round_trip_and_are_cleaned_on_load() {
     use nomus_core::{AutomationPoint, AutomationTarget, Clip, ClipSource};
     let mut p = nomus_core::Project::with_default_kit();

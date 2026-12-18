@@ -9,7 +9,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
-use crate::plan::{LaneTarget, MAX_CHANNELS, MIXER_TRACKS, PlanVoice, RenderPlan};
+use crate::plan::{LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanVoice, RenderPlan};
 use crate::plugin::PluginVoice;
 
 /// Messages from the UI thread to the audio thread.
@@ -854,6 +854,24 @@ impl Engine {
                 }
             }
         }
+        for param in &plan.params {
+            let value = param.value(tick);
+            let voice = match param.owner {
+                ParamOwner::Channel(id) => self
+                    .plugins
+                    .iter_mut()
+                    .find(|(c, _)| *c == id)
+                    .map(|(_, v)| v),
+                ParamOwner::Slot(key) => self
+                    .fx_plugins
+                    .iter_mut()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| v),
+            };
+            if let Some(v) = voice {
+                v.set_param(param.param, value);
+            }
+        }
     }
 
     /// Advances the transport over `frames` frames, collecting the notes that start in
@@ -894,7 +912,7 @@ impl Engine {
         peaks: &mut [[f32; 2]; MIXER_TRACKS],
     ) {
         let frames = left.len().min(right.len());
-        if self.playing && !self.plan.automation.is_empty() {
+        if self.playing && !(self.plan.automation.is_empty() && self.plan.params.is_empty()) {
             self.apply_automation();
         }
         self.schedule_block(frames, steps_per_sample);

@@ -2656,6 +2656,7 @@ name = "nomus-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "clack-extensions",
  "clack-host",
  "clack-plugin",
  "criterion",
