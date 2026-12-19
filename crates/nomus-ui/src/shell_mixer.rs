@@ -353,7 +353,7 @@ impl Shell {
                                     }
                                     Some(list) if list.is_empty() => {
                                         ui.label(
-                                            RichText::new("No CLAP effects found.")
+                                            RichText::new("No effect plugins found.")
                                                 .color(p.text_muted),
                                         );
                                     }

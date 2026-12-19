@@ -1,6 +1,6 @@
-//! Plugin instrument voices: note scheduling around a [`ClapProcessor`].
+//! Plugin instrument voices: note scheduling around a [`PluginProcessor`].
 
-use nomus_plugins::{ClapProcessor, MAX_BLOCK, NoteEvent, ParamChange};
+use nomus_plugins::{MAX_BLOCK, NoteEvent, ParamChange, PluginProcessor};
 
 /// Most note events one plugin voice takes per block; extra events are dropped.
 const MAX_BLOCK_EVENTS: usize = 512;
@@ -11,7 +11,7 @@ const MAX_PENDING_OFFS: usize = 256;
 /// buffers and note bookkeeping. Build it on the UI thread with [`PluginVoice::new`].
 #[derive(Debug)]
 pub struct PluginVoice {
-    processor: ClapProcessor,
+    processor: PluginProcessor,
     tag: u64,
     left: Vec<f32>,
     right: Vec<f32>,
@@ -29,9 +29,9 @@ impl PluginVoice {
     /// Wraps an activated processor. `tag` is the caller's handle for the instance the
     /// processor belongs to (see [`PluginVoice::tag`]). Allocates; call off the audio
     /// thread.
-    pub fn new(processor: ClapProcessor, tag: u64) -> Self {
+    pub fn new(processor: impl Into<PluginProcessor>, tag: u64) -> Self {
         Self {
-            processor,
+            processor: processor.into(),
             tag,
             left: vec![0.0; MAX_BLOCK],
             right: vec![0.0; MAX_BLOCK],
@@ -83,7 +83,7 @@ impl PluginVoice {
     }
 
     /// Gives the processor back (to deactivate it on the main thread).
-    pub fn into_processor(self) -> ClapProcessor {
+    pub fn into_processor(self) -> PluginProcessor {
         self.processor
     }
 

@@ -1,25 +1,108 @@
-//! The CLAP plugin backend behind the UI's plugin browser and plugin channels.
+//! The plugin backend (CLAP and VST3) behind the UI's plugin browser and plugin
+//! channels.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
-use nomus_plugins::{HostedPlugin, PluginEntry, PluginKind};
+use nomus_plugins::vst3::{self, Vst3Plugin};
+use nomus_plugins::{HostedPlugin, ParamInfo, PluginEntry, PluginInfo, PluginKind};
 use nomus_ui::{ParamListing, PluginBackend, PluginListing, PluginVoice};
 
-/// Scans, loads and instantiates CLAP plugins.
+/// A running plugin instance of either format.
+enum Instance {
+    Clap(HostedPlugin),
+    Vst3(Vst3Plugin),
+}
+
+impl Instance {
+    fn save_state(&mut self) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Self::Clap(p) => p.save_state().map_err(|e| e.to_string()),
+            Self::Vst3(p) => p.save_state().map_err(|e| e.to_string()),
+        }
+    }
+
+    fn has_editor(&mut self) -> bool {
+        match self {
+            Self::Clap(p) => p.has_editor(),
+            Self::Vst3(p) => p.has_editor(),
+        }
+    }
+
+    fn editor_open(&self) -> bool {
+        match self {
+            Self::Clap(p) => p.editor_open(),
+            Self::Vst3(p) => p.editor_open(),
+        }
+    }
+
+    fn open_editor(&mut self, title: &str) -> Result<(), String> {
+        match self {
+            Self::Clap(p) => p.open_editor(title).map_err(|e| e.to_string()),
+            Self::Vst3(p) => p.open_editor(title).map_err(|e| e.to_string()),
+        }
+    }
+
+    fn close_editor(&mut self) {
+        match self {
+            Self::Clap(p) => p.close_editor(),
+            Self::Vst3(p) => p.close_editor(),
+        }
+    }
+
+    fn tick(&mut self) -> Option<Duration> {
+        match self {
+            Self::Clap(p) => p.tick(),
+            Self::Vst3(p) => p.tick(),
+        }
+    }
+
+    fn params(&mut self) -> Vec<ParamInfo> {
+        match self {
+            Self::Clap(p) => p.params(),
+            Self::Vst3(p) => p.params(),
+        }
+    }
+}
+
+/// Scans, loads and instantiates CLAP and VST3 plugins.
 #[derive(Default)]
 pub struct ClapBackend {
     /// Bundle of every plugin id found by the last scan.
     known: HashMap<String, PathBuf>,
     scanned: bool,
-    /// Loaded bundles, kept loaded for the session.
+    /// Loaded CLAP bundles, kept loaded for the session.
     entries: HashMap<PathBuf, PluginEntry>,
+    /// Loaded VST3 modules, kept loaded for the session.
+    modules: HashMap<PathBuf, vst3::Module>,
     /// Live instances by the tag of their engine voice.
-    instances: HashMap<u64, HostedPlugin>,
+    instances: HashMap<u64, Instance>,
     next_tag: u64,
 }
 
 impl ClapBackend {
+    fn module(&mut self, bundle: &PathBuf) -> Result<vst3::Module, String> {
+        if let Some(m) = self.modules.get(bundle) {
+            return Ok(m.clone());
+        }
+        // SAFETY: the bundle sits in a standard VST3 folder, where the user installed it
+        // to be run by hosts; loading it is what they asked for by using the plugin.
+        let module = unsafe { vst3::Module::load(bundle) }.map_err(|e| e.to_string())?;
+        self.modules.insert(bundle.clone(), module.clone());
+        Ok(module)
+    }
+
+    fn listing(info: PluginInfo) -> PluginListing {
+        PluginListing {
+            instrument: info.kind == PluginKind::Instrument,
+            effect: info.kind == PluginKind::Effect,
+            id: info.id,
+            name: info.name,
+            vendor: info.vendor,
+        }
+    }
+
     fn entry(&mut self, bundle: &PathBuf) -> Result<PluginEntry, String> {
         if let Some(e) = self.entries.get(bundle) {
             return Ok(e.clone());
@@ -48,13 +131,26 @@ impl PluginBackend for ClapBackend {
             };
             for info in nomus_plugins::describe(&entry, &bundle) {
                 self.known.insert(info.id.clone(), bundle.clone());
-                out.push(PluginListing {
-                    instrument: info.kind == PluginKind::Instrument,
-                    effect: info.kind == PluginKind::Effect,
-                    id: info.id,
-                    name: info.name,
-                    vendor: info.vendor,
-                });
+                out.push(Self::listing(info));
+            }
+        }
+        let clap_names: HashSet<String> = out.iter().map(|l| l.name.to_lowercase()).collect();
+        for bundle in vst3::find_bundles(&vst3::search_paths()) {
+            let module = match self.module(&bundle) {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::warn!(bundle = %bundle.display(), error = %e, "skipping bundle");
+                    continue;
+                }
+            };
+            for info in module.describe(&bundle) {
+                self.known.insert(info.id.clone(), bundle.clone());
+                let mut listing = Self::listing(info);
+                // Many plugins ship as both CLAP and VST3: tell the two apart.
+                if clap_names.contains(&listing.name.to_lowercase()) {
+                    listing.name.push_str(" (VST3)");
+                }
+                out.push(listing);
             }
         }
         out.sort_by_key(|l| l.name.to_lowercase());
@@ -82,22 +178,38 @@ impl PluginBackend for ClapBackend {
             .get(id)
             .cloned()
             .ok_or_else(|| "not installed".to_string())?;
-        let entry = self.entry(&bundle)?;
-        let mut plugin = HostedPlugin::new(entry, id).map_err(|e| e.to_string())?;
-        if let Some(state) = state
-            && let Err(e) = plugin.load_state(state)
-        {
-            // Keep the plugin with its defaults rather than losing the channel.
-            tracing::warn!(plugin = %id, error = %e, "saved plugin state not restored");
-        }
-        let processor = plugin
-            .activate(f64::from(sample_rate))
-            .map_err(|e| e.to_string())?;
         let tag = self.next_tag;
+        let (mut instance, voice) = if vst3::is_vst3_id(id) {
+            let module = self.module(&bundle)?;
+            let mut plugin = Vst3Plugin::new(module, id).map_err(|e| e.to_string())?;
+            if let Some(state) = state
+                && let Err(e) = plugin.load_state(state)
+            {
+                // Keep the plugin with its defaults rather than losing the channel.
+                tracing::warn!(plugin = %id, error = %e, "saved plugin state not restored");
+            }
+            let processor = plugin
+                .activate(f64::from(sample_rate))
+                .map_err(|e| e.to_string())?;
+            (Instance::Vst3(plugin), PluginVoice::new(processor, tag))
+        } else {
+            let entry = self.entry(&bundle)?;
+            let mut plugin = HostedPlugin::new(entry, id).map_err(|e| e.to_string())?;
+            if let Some(state) = state
+                && let Err(e) = plugin.load_state(state)
+            {
+                // Keep the plugin with its defaults rather than losing the channel.
+                tracing::warn!(plugin = %id, error = %e, "saved plugin state not restored");
+            }
+            let processor = plugin
+                .activate(f64::from(sample_rate))
+                .map_err(|e| e.to_string())?;
+            (Instance::Clap(plugin), PluginVoice::new(processor, tag))
+        };
         self.next_tag += 1;
-        let params = plugin.params().into_iter().map(|p| (p.id, p.min, p.max));
-        let voice = PluginVoice::new(processor, tag).with_params(params);
-        self.instances.insert(tag, plugin);
+        let params = instance.params().into_iter().map(|p| (p.id, p.min, p.max));
+        let voice = voice.with_params(params);
+        self.instances.insert(tag, instance);
         Ok(voice)
     }
 
@@ -115,13 +227,11 @@ impl PluginBackend for ClapBackend {
     fn has_editor(&mut self, tag: u64) -> bool {
         self.instances
             .get_mut(&tag)
-            .is_some_and(HostedPlugin::has_editor)
+            .is_some_and(Instance::has_editor)
     }
 
     fn editor_open(&self, tag: u64) -> bool {
-        self.instances
-            .get(&tag)
-            .is_some_and(HostedPlugin::editor_open)
+        self.instances.get(&tag).is_some_and(Instance::editor_open)
     }
 
     fn open_editor(&mut self, tag: u64, title: &str) -> Result<(), String> {
@@ -129,7 +239,7 @@ impl PluginBackend for ClapBackend {
             .instances
             .get_mut(&tag)
             .ok_or_else(|| "plugin not running".to_string())?;
-        plugin.open_editor(title).map_err(|e| e.to_string())
+        plugin.open_editor(title)
     }
 
     fn close_editor(&mut self, tag: u64) {
@@ -139,10 +249,7 @@ impl PluginBackend for ClapBackend {
     }
 
     fn tick(&mut self) -> Option<std::time::Duration> {
-        self.instances
-            .values_mut()
-            .filter_map(HostedPlugin::tick)
-            .min()
+        self.instances.values_mut().filter_map(Instance::tick).min()
     }
 
     fn params(&mut self, tag: u64) -> Vec<ParamListing> {
@@ -162,8 +269,12 @@ impl PluginBackend for ClapBackend {
 
     fn retire(&mut self, voice: PluginVoice) {
         let tag = voice.tag();
-        if let Some(mut plugin) = self.instances.remove(&tag) {
-            plugin.deactivate(voice.into_processor());
+        match (self.instances.remove(&tag), voice.into_processor()) {
+            (Some(Instance::Clap(mut p)), processor) => p.deactivate(processor),
+            (Some(Instance::Vst3(mut p)), nomus_plugins::PluginProcessor::Vst3(processor)) => {
+                p.deactivate(processor);
+            }
+            _ => {}
         }
     }
 }
