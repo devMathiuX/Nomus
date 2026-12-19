@@ -45,6 +45,8 @@ pub struct Palette {
     pub accent_ion: Color32,
     /// `state.play`: reserved for playback: the play button and the playhead.
     pub state_play: Color32,
+    /// `brand.pulse`: the logo's green, kept whatever the interface accent is.
+    pub brand: Color32,
     /// `state.warn`: warnings, near-clip meters.
     pub state_warn: Color32,
     /// `state.clip`: clipping, errors, record arm.
@@ -68,6 +70,7 @@ impl Palette {
         accent_pulse: hex(0x6F5CE8),
         accent_ion: hex(0x9D8CFF),
         state_play: hex(0x10B981),
+        brand: hex(0x3DFFB5),
         state_warn: hex(0xFFC24D),
         state_clip: hex(0xEF4444),
         on_accent: hex(0xFFFFFF),
@@ -86,6 +89,7 @@ impl Palette {
         accent_pulse: hex(0x5B47D6),
         accent_ion: hex(0x6A4BEF),
         state_play: hex(0x059669),
+        brand: hex(0x007A55),
         state_warn: hex(0xB07400),
         state_clip: hex(0xD42A3F),
         on_accent: hex(0xFFFFFF),
