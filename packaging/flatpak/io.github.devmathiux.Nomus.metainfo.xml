@@ -42,6 +42,11 @@
     <keyword>beat</keyword>
   </keywords>
   <releases>
+    <release version="0.4.0" date="2026-12-19">
+      <description>
+        <p>VST3 plugins, Playlist tools like FL Studio (slice, fades, clip gain, clip and track mute), follow playhead, a velocity graph, Spanish language and a new look.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-18">
       <description>
         <p>Recording: record the microphone from a start marker onto a chosen track with a count-in, drag files from the browser onto the Playlist, audio clip waveforms, a stoppable browser preview and a Settings window.</p>

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - VST3 plugins: "Scan for plugins" now also finds `.vst3` bundles in the standard
@@ -14,6 +16,29 @@ All notable changes to this project are documented here. The format follows
   `VST3_PATH`). VST3 instruments go in the Channel Rack and effects in mixer slots,
   with their own editor window, parameter automation, and state saved in the project.
   A plugin installed as both CLAP and VST3 shows " (VST3)" after its name.
+- Playlist tools like FL Studio: Draw (P), Select (E), Slice (C), Mute (T) and
+  Delete (D), plus a snap menu (bar, beat, step, none).
+- Clip editing: slice a clip in two, trim it from either edge, fade in and fade out
+  (drag the corner handles), clip gain in dB, mute a single clip, duplicate (Ctrl+D)
+  and delete. A clip inspector shows the selected clip's gain, fades and mute.
+- Track headers with mute, solo and record-arm per Playlist track.
+- Follow playhead in the Playlist and Piano Roll: the view turns the page as the song
+  plays.
+- Velocity graph under the Channel Rack: drag each step's level.
+- Spanish language (Settings > Language). It starts in Spanish when the system is.
+
+### Changed
+
+- New look: darker blue-grey panels, one violet accent, green only for play and the
+  playhead, red only for recording. The top bar is grouped (file, transport and
+  count-in, pattern/song, tempo, clock, level) and the clock uses tabular digits.
+- Pattern selector, variations and swing moved from the top bar to the Channel Rack.
+- Recording controls are a small status pill in the Playlist; the input choice lives in
+  the Mixer.
+- Settings open in the centre of the window. The engine load readout is gone.
+- The bottom panel keeps its size when the Mixer is open, and Nomus remembers the last
+  view, bottom panel and its height.
+- Mouse help moved behind the "?" button instead of a line of text.
 
 ## [0.3.1] - 2026-12-18
 
