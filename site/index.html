@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nomus: order from noise</title>
   <meta name="description" content="Nomus is a fast, free, pattern-based music production app for Windows, macOS and Linux.">
-  <meta name="theme-color" content="#0E0F13">
+  <meta name="theme-color" content="#0C0F1B">
   <meta property="og:title" content="Nomus: order from noise">
   <meta property="og:description" content="A fast, free, pattern-based music production app for Windows, macOS and Linux.">
   <meta property="og:image" content="brand/screenshot.png">
@@ -31,7 +31,7 @@
         <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
       </div>
       <h1 data-i18n="hero.title">Order from noise.</h1>
-      <p class="lede" data-i18n="hero.lede">A fast, focused beat-making and music production app. Step sequencer, piano roll, playlist and mixer in one small download that opens in under a second.</p>
+      <p class="lede" data-i18n="hero.lede">A fast, focused beat-making and music production app. Step sequencer, piano roll, playlist, mixer and VST3/CLAP plugins in one small download that opens in under a second.</p>
 
       <div class="cta">
         <a class="button primary" id="primary-download" href="https://github.com/devMathiuX/Nomus/releases/latest">
@@ -42,34 +42,61 @@
     </section>
 
     <figure class="shot">
-      <img src="brand/screenshot.png" alt="The Nomus main window: Channel Rack with a kick, snare and hi-hat pattern" width="1280" height="760" loading="lazy">
+      <img src="brand/screenshot.png" alt="Nomus playing a song: Playlist with pattern, audio and automation clips, and the Channel Rack below" width="1600" height="960" loading="lazy">
     </figure>
 
     <section id="features" class="features">
       <article>
         <h2 data-i18n="f.rack.t">Channel Rack</h2>
-        <p data-i18n="f.rack.d">Program beats on a step grid with per-step velocity, swing, mute and solo.</p>
+        <p data-i18n="f.rack.d">Program beats on a step grid with per-step velocity, a velocity graph, swing and pattern variations.</p>
       </article>
       <article>
         <h2 data-i18n="f.piano.t">Piano Roll</h2>
-        <p data-i18n="f.piano.d">Draw, move and quantize notes, with a velocity lane and snapping.</p>
+        <p data-i18n="f.piano.d">Draw, move and quantize notes with a velocity lane. The view follows the playhead as the song plays.</p>
       </article>
       <article>
-        <h2 data-i18n="f.playlist.t">Playlist</h2>
-        <p data-i18n="f.playlist.d">Arrange patterns and audio clips into a song, and record straight into it.</p>
+        <h2 data-i18n="f.playlist.t">Playlist tools</h2>
+        <p data-i18n="f.playlist.d">Draw, Select, Slice, Mute and Delete tools with snap to bar, beat or step, plus mute, solo and record-arm per track.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.clips.t">Clip editing</h2>
+        <p data-i18n="f.clips.d">Slice clips in two, trim either edge, drag fade-in and fade-out handles, set clip gain in dB and mute single clips.</p>
+      </article>
+      <article>
+        <h2 data-i18n="f.rec.t">Recording</h2>
+        <p data-i18n="f.rec.d">Record your microphone from the song marker with a count-in. The take is drawn live and becomes an audio clip.</p>
       </article>
       <article>
         <h2 data-i18n="f.mixer.t">Mixer</h2>
-        <p data-i18n="f.mixer.d">Inserts with EQ, compressor, delay, reverb and a master limiter.</p>
+        <p data-i18n="f.mixer.d">16 inserts with EQ, compressor, delay and reverb, send buses, compressor sidechain and a master limiter.</p>
       </article>
       <article>
-        <h2 data-i18n="f.light.t">Light and fast</h2>
-        <p data-i18n="f.light.d">A single native binary written in Rust. Idles near 0% CPU.</p>
+        <h2 data-i18n="f.plugins.t">VST3 and CLAP plugins</h2>
+        <p data-i18n="f.plugins.d">Load VST3 and CLAP instruments and effects, open their editors, automate their parameters and save their state in the project.</p>
       </article>
       <article>
-        <h2 data-i18n="f.update.t">Updates itself</h2>
-        <p data-i18n="f.update.d">Nomus tells you when a new version is out and installs it for you.</p>
+        <h2 data-i18n="f.auto.t">Automation and MIDI</h2>
+        <p data-i18n="f.auto.d">Automation clips for volume, pan and plugin parameters. Import and export standard MIDI files, and export WAV, FLAC or stems.</p>
       </article>
+      <article>
+        <h2 data-i18n="f.light.t">Light, in your language</h2>
+        <p data-i18n="f.light.d">A single native binary written in Rust that idles near 0% CPU. In English or Spanish, and it updates itself.</p>
+      </article>
+    </section>
+
+    <section class="gallery" aria-label="Screenshots">
+      <figure>
+        <a href="img/piano-roll.png"><img src="img/piano-roll.png" alt="Piano Roll with a four-chord progression and the velocity lane" width="1600" height="960" loading="lazy"></a>
+        <figcaption data-i18n="g.piano">Piano Roll: chords, velocity lane and quantize.</figcaption>
+      </figure>
+      <figure>
+        <a href="img/mixer.png"><img src="img/mixer.png" alt="Mixer with named inserts, effects in their slots and send buttons" width="1600" height="505" loading="lazy"></a>
+        <figcaption data-i18n="g.mixer">Mixer: effects per insert, sends and sidechain.</figcaption>
+      </figure>
+      <figure>
+        <a href="img/clips-es.png"><img src="img/clips-es.png" alt="Playlist in Spanish with a selected audio clip and its gain and fade settings" width="1600" height="575" loading="lazy"></a>
+        <figcaption data-i18n="g.clips">Clip editing, with the interface in Spanish: gain, fade-in and fade-out of the selected clip.</figcaption>
+      </figure>
     </section>
 
     <section id="download" class="download">
