@@ -119,9 +119,10 @@ impl Shell {
     }
 
     pub(super) fn file_menu(&mut self, ui: &mut Ui) {
-        ui.menu_button("File", |ui| {
+        ui.menu_button(crate::i18n::tr("File"), |ui| {
             let keymap = &self.keymap;
-            let mut item = |ui: &mut Ui, label: &str, action, req| {
+            let mut item = |ui: &mut Ui, label: &'static str, action, req| {
+                let label = crate::i18n::tr(label);
                 let text = format!("{label}    {}", keymap.hint(ui.ctx(), action));
                 if ui.button(text).clicked() {
                     self.files.request = Some(req);
@@ -134,11 +135,14 @@ impl Shell {
             item(ui, "Save as…", Action::SaveAs, FileRequest::SaveAs);
             ui.separator();
             self.export_menu_item(ui);
-            if ui.button("Export pattern as MIDI…").clicked() {
+            if ui
+                .button(crate::i18n::tr("Export pattern as MIDI…"))
+                .clicked()
+            {
                 self.export_midi();
                 ui.close();
             }
-            if ui.button("Import MIDI…").clicked() {
+            if ui.button(crate::i18n::tr("Import MIDI…")).clicked() {
                 self.files.request = Some(FileRequest::ImportMidi);
                 ui.close();
             }
@@ -250,13 +254,13 @@ impl Shell {
                         if self.files.recovery.is_some() {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Nomus didn't close cleanly. Restore the autosaved project?")
+                                    RichText::new(crate::i18n::tr("Nomus didn't close cleanly. Restore the autosaved project?"))
                                         .color(p.text_primary),
                                 );
-                                if ui.button(RichText::new("Restore").color(p.accent_pulse)).clicked() {
+                                if ui.button(RichText::new(crate::i18n::tr("Restore")).color(p.accent_pulse)).clicked() {
                                     restore = Some(true);
                                 }
-                                if ui.button("Discard").clicked() {
+                                if ui.button(crate::i18n::tr("Discard")).clicked() {
                                     restore = Some(false);
                                 }
                             });

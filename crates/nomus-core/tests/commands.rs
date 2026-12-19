@@ -170,6 +170,7 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
                     } else {
                         ClipSource::Pattern(pid(p, a))
                     },
+                    ..Default::default()
                 })
                 .collect(),
         ),

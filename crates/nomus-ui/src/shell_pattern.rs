@@ -8,8 +8,8 @@ use super::Shell;
 /// Pattern tag colours offered in the menu (Nomus accents first, then muted tones that
 /// read on both themes).
 const SWATCHES: [Color; 8] = [
+    Color::VIOLET,
     Color::PULSE,
-    Color::ION,
     Color(0xFF, 0xC2, 0x4D),
     Color(0x4D, 0xB8, 0xFF),
     Color(0xFF, 0x7A, 0xC8),
@@ -24,18 +24,25 @@ pub(super) struct PatternState {
     rename: Option<String>,
     /// Pattern length when the current step-count drag started.
     steps_drag_start: Option<u16>,
+    /// The channel's steps when a velocity-graph drag started.
+    pub(super) graph_start: Option<Vec<nomus_core::Step>>,
 }
 
 impl Shell {
     /// The "Pattern" menu next to the pattern selector.
+    #[allow(clippy::too_many_lines)] // one menu
     pub(super) fn pattern_menu(&mut self, ui: &mut Ui) {
         let p = self.palette;
         let Some(pattern) = self.project.pattern(self.pattern).cloned() else {
             return;
         };
         let mut cmd = None;
-        let open = ui.menu_button("Edit", |ui| {
-            ui.label(RichText::new("RENAME").size(10.0).color(p.text_muted));
+        let open = ui.menu_button(crate::i18n::tr("Edit"), |ui| {
+            ui.label(
+                RichText::new(crate::i18n::tr("RENAME"))
+                    .size(10.0)
+                    .color(p.text_muted),
+            );
             let buf = self
                 .patterns
                 .rename
@@ -51,7 +58,11 @@ impl Shell {
                 }
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("COLOUR").size(10.0).color(p.text_muted));
+            ui.label(
+                RichText::new(crate::i18n::tr("COLOUR"))
+                    .size(10.0)
+                    .color(p.text_muted),
+            );
             ui.horizontal(|ui| {
                 for c in SWATCHES {
                     let (rect, r) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
@@ -157,10 +168,10 @@ impl Shell {
         }
         if ui
             .button(RichText::new("+V").monospace().size(11.0))
-            .on_hover_text(
+            .on_hover_text(crate::i18n::tr(
                 "New variation of this pattern. Alt+click a pattern clip in the Playlist to \
                  cycle through its variations.",
-            )
+            ))
             .clicked()
         {
             self.add_variation();
@@ -184,7 +195,11 @@ impl Shell {
             return;
         };
         let id = self.pattern;
-        ui.label(RichText::new("STEPS").size(10.0).color(p.text_muted));
+        ui.label(
+            RichText::new(crate::i18n::tr("STEPS"))
+                .size(10.0)
+                .color(p.text_muted),
+        );
         let mut value = length;
         let r = ui
             .add(
@@ -192,7 +207,9 @@ impl Shell {
                     .range(1..=MAX_STEPS)
                     .speed(0.25),
             )
-            .on_hover_text("Pattern length in sixteenth-note steps (drag or type)");
+            .on_hover_text(crate::i18n::tr(
+                "Pattern length in sixteenth-note steps (drag or type)",
+            ));
         if r.drag_started() {
             self.patterns.steps_drag_start = Some(length);
         }

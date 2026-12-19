@@ -11,6 +11,7 @@ fn clip(track: u16, start: u32, length: u32, source: ClipSource) -> Clip {
         start,
         length,
         source,
+        ..Default::default()
     }
 }
 
@@ -154,6 +155,104 @@ fn audio_clips_become_one_shot_sampler_channels() {
     let n = audio.notes[0];
     assert_eq!((n.start, n.length), (0, 6 * TICKS_PER_STEP));
     assert_eq!(audio.clip_offset, Some(12_000));
+}
+
+#[test]
+fn sliced_audio_clips_keep_gain_fades_and_their_place_in_the_file() {
+    let mut p = project();
+    let mut c = clip(
+        0,
+        0,
+        16,
+        ClipSource::Audio {
+            path: "loop.wav".into(),
+        },
+    );
+    c.gain = -60; // −6 dB
+    c.fade_in = 24;
+    c.fade_out = 48;
+    let (left, right) = c.split(4).unwrap();
+    assert_eq!((left.length, left.fade_out, left.fade_in), (4, 0, 24));
+    assert_eq!((right.start, right.offset, right.fade_in), (4, 4, 0));
+    Command::SetClips(vec![right]).apply(&mut p).unwrap();
+    let sample = Arc::new(SampleData {
+        left: vec![0.5; 10],
+        right: vec![0.5; 10],
+        sample_rate: 48_000,
+    });
+    let plan = RenderPlan::compile_song(&p, &|_| Some(sample.clone()));
+    let audio = plan.channels.last().unwrap();
+    // 4 steps into the file at 120 BPM = 0.5 s = 24 000 frames.
+    assert_eq!(audio.clip_offset, Some(24_000));
+    assert!((audio.gain_l - 0.501).abs() < 0.01, "{}", audio.gain_l);
+    assert_eq!(audio.clip_fade.fade_out, 48);
+    assert_eq!(audio.clip_fade.total, 12 * TICKS_PER_STEP);
+}
+
+#[test]
+fn muted_clips_and_tracks_are_silent() {
+    use nomus_core::PlaylistTrack;
+    let mut p = project();
+    let audio = |track| {
+        clip(
+            track,
+            0,
+            8,
+            ClipSource::Audio {
+                path: "a.wav".into(),
+            },
+        )
+    };
+    let mut muted = audio(0);
+    muted.muted = true;
+    Command::SetClips(vec![muted, audio(1), audio(2)])
+        .apply(&mut p)
+        .unwrap();
+    let count = |p: &Project| RenderPlan::compile_song(p, &|_| None).channels.len() - 3;
+    assert_eq!(count(&p), 2, "the muted clip is left out");
+    Command::SetPlaylistTrack {
+        track: 1,
+        settings: PlaylistTrack {
+            mute: true,
+            ..Default::default()
+        },
+    }
+    .apply(&mut p)
+    .unwrap();
+    assert_eq!(count(&p), 1, "track 2 is muted");
+    let undo = Command::SetPlaylistTrack {
+        track: 2,
+        settings: PlaylistTrack {
+            solo: true,
+            ..Default::default()
+        },
+    }
+    .apply(&mut p)
+    .unwrap();
+    assert_eq!(count(&p), 1, "only the soloed track plays");
+    undo.apply(&mut p).unwrap();
+    assert_eq!(
+        p.playlist.tracks.len(),
+        2,
+        "defaults at the end are trimmed"
+    );
+}
+
+#[test]
+fn pattern_clips_start_at_their_offset() {
+    // The 4-step pattern has its kick on step 0; started 2 steps in, it lands on step 2.
+    let mut p = project();
+    let pat = p.patterns[0].id;
+    let mut c = clip(0, 0, 8, ClipSource::Pattern(pat));
+    c.offset = 2;
+    Command::SetClips(vec![c]).apply(&mut p).unwrap();
+    let plan = RenderPlan::compile_song(&p, &|_| None);
+    let kick = &plan.channels[0].steps;
+    assert_eq!(kick[0], 0.0);
+    assert!(kick[2] > 0.0 && kick[6] > 0.0);
+    // The snare note at tick 36 (step 1.5) now starts at step 3.5, then 7.5 (cut there).
+    let starts: Vec<u32> = plan.channels[1].notes.iter().map(|n| n.start).collect();
+    assert_eq!(starts, vec![36 + 48, 36 + 48 + 96]);
 }
 
 #[test]

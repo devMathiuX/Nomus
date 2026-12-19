@@ -312,9 +312,16 @@ impl Shell {
     pub fn take_settings_change(&mut self) -> Option<String> {
         std::mem::take(&mut self.keys.settings_changed).then(|| {
             format!(
-                "theme = {}\nreduce_motion = {}\n{}",
+                "theme = {}\nreduce_motion = {}\nlanguage = {}\ntab = {}\ndock = {}\n\
+                 dock_height = {:.0}\nbrowser = {}\nfollow = {}\n{}",
                 if self.palette.dark { "dark" } else { "light" },
                 self.reduce_motion,
+                crate::i18n::language().code(),
+                self.tab.key(),
+                self.dock.map_or("none", super::Tab::key),
+                self.dock_h,
+                self.browser_open,
+                self.follow,
                 self.browser_settings()
             )
         })
@@ -335,6 +342,25 @@ impl Shell {
             _ => ctx.system_theme() == Some(egui::Theme::Light),
         };
         self.reduce_motion = value("reduce_motion").as_deref() == Some("true");
+        let language = value("language")
+            .and_then(|v| crate::i18n::Language::from_code(&v))
+            .unwrap_or_else(crate::i18n::Language::system);
+        crate::i18n::set_language(language);
+        if let Some(tab) = value("tab").and_then(|v| super::Tab::from_key(&v)) {
+            self.tab = tab;
+        }
+        if let Some(dock) = value("dock") {
+            self.dock = super::Tab::from_key(&dock);
+        }
+        if let Some(h) = value("dock_height").and_then(|v| v.parse::<f32>().ok()) {
+            self.dock_h = h.clamp(120.0, 2000.0);
+        }
+        if let Some(open) = value("browser") {
+            self.browser_open = open != "false";
+        }
+        if let Some(follow) = value("follow") {
+            self.follow = follow != "false";
+        }
         self.load_browser_settings(text.unwrap_or_default());
         if light == self.palette.dark {
             self.set_light_theme(ctx, light);

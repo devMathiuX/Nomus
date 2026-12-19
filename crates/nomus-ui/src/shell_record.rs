@@ -9,6 +9,7 @@
 //!   ([`RecordRequest`]); the shell only decides when and where. The transport starts
 //!   once the input is open ([`Shell::audio_take_started`]), so the take lines up.
 
+use crate::i18n::tr;
 use std::path::Path;
 
 use nomus_core::{
@@ -366,90 +367,66 @@ impl Shell {
         );
     }
 
-    /// The recording bar above the Playlist: one button to record from the marker, the
-    /// count-in, metronome and input choices, and the live input level.
-    pub(super) fn record_bar(&mut self, ui: &mut egui::Ui, beat: f64) {
+    /// A small pill in the Playlist toolbar while recording is armed in song mode or a
+    /// take runs: where it records, and the input level and time while recording. The
+    /// buttons live in the top bar and the input choice in the Mixer.
+    pub(super) fn record_status(&mut self, ui: &mut egui::Ui, beat: f64) {
         let p = self.palette;
         let recording = self.is_recording_audio();
+        if !(recording || (self.record.armed && self.song_mode)) {
+            return;
+        }
         egui::Frame::new()
-            .fill(p.bg_raised.gamma_multiply(0.6))
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::vec2(8.0, 4.0))
+            .fill(p.state_clip.gamma_multiply(0.14))
+            .stroke(egui::Stroke::new(1.0, p.state_clip.gamma_multiply(0.5)))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(10, 2))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let glyph = if recording {
-                        super::widgets::Glyph::Stop
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, p.state_clip);
+                let track = self.playlist.record_track.map_or_else(
+                    || tr("first free track").to_owned(),
+                    |t| format!("{} {}", tr("Track"), t + 1),
+                );
+                if recording {
+                    ui.label(
+                        egui::RichText::new(tr("Recording"))
+                            .size(11.0)
+                            .color(p.text_primary),
+                    );
+                    if beat >= 0.0 {
+                        let secs = beat * 60.0 / f64::from(self.project.bpm.max(1.0));
+                        ui.label(
+                            egui::RichText::new(format!("{secs:.1} s"))
+                                .monospace()
+                                .size(11.0)
+                                .color(p.state_clip),
+                        );
                     } else {
-                        super::widgets::Glyph::Record
-                    };
-                    let tip = if recording {
-                        "Stop recording (Space). The take stays on the track."
-                    } else {
-                        "Record the input from the marker onto the chosen track"
-                    };
-                    let b =
-                        super::widgets::glyph_button(ui, &p, glyph, true, 30.0).on_hover_text(tip);
-                    if b.clicked() {
-                        let now = self.frame_time;
-                        if recording || self.transport.playing {
-                            self.toggle_play(now);
-                        }
-                        if !recording {
-                            self.begin_audio_take();
-                        }
+                        ui.label(
+                            egui::RichText::new(tr("Count-in"))
+                                .size(11.0)
+                                .color(p.state_warn),
+                        );
                     }
+                    let level = self.record.levels.last().map_or(0.0, |l| l.1);
+                    super::widgets::peak_meter(ui, &p, [level, level], egui::vec2(60.0, 8.0))
+                        .on_hover_text(tr("Input level"));
+                } else {
                     let secs = self.steps_to_seconds(self.playlist.marker);
                     ui.label(
-                        egui::RichText::new(format!("from {}", super::format_time(secs)))
+                        egui::RichText::new(format!("{} {}", tr("from"), super::format_time(secs)))
                             .monospace()
+                            .size(11.0)
                             .color(p.text_primary),
-                    )
-                    .on_hover_text("Where recording starts. Click or drag the ruler to move it.");
-                    let track = self.playlist.record_track.map_or_else(
-                        || "first free track".to_owned(),
-                        |t| format!("Track {}", t + 1),
                     );
-                    ui.label(egui::RichText::new(format!("onto {track}")).color(p.text_muted))
-                        .on_hover_text("Click a track name on the left to choose it");
-                    ui.separator();
-                    let count = super::widgets::glyph_button(
-                        ui,
-                        &p,
-                        super::widgets::Glyph::CountIn,
-                        self.playlist.count_in,
-                        26.0,
-                    )
-                    .on_hover_text("Count-in: one bar of clicks before recording starts");
-                    if count.clicked() {
-                        self.playlist.count_in = !self.playlist.count_in;
-                    }
-                    let metro = super::widgets::glyph_button(
-                        ui,
-                        &p,
-                        super::widgets::Glyph::Metronome,
-                        self.metronome,
-                        26.0,
-                    )
-                    .on_hover_text("Metronome: a click on every beat");
-                    if metro.clicked() {
-                        self.toggle_metronome();
-                    }
-                    ui.separator();
-                    self.input_combo(ui, 200.0);
-                    if recording {
-                        let level = self.record.levels.last().map_or(0.0, |l| l.1);
-                        super::widgets::peak_meter(ui, &p, [level, level], egui::vec2(80.0, 10.0))
-                            .on_hover_text("Input level");
-                        if beat >= 0.0 {
-                            let secs = beat * 60.0 / f64::from(self.project.bpm.max(1.0));
-                            ui.label(
-                                egui::RichText::new(format!("{secs:.1} s"))
-                                    .monospace()
-                                    .color(p.state_clip),
-                            );
-                        }
-                    }
-                });
+                }
+                ui.label(
+                    egui::RichText::new(format!("{} {track}", tr("onto")))
+                        .size(11.0)
+                        .color(p.text_muted),
+                );
             });
     }
 
@@ -501,14 +478,14 @@ impl Shell {
         let before = self.record.io.chosen.clone();
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("RECORD INPUT")
+                egui::RichText::new(tr("RECORD INPUT"))
                     .size(11.0)
                     .color(p.text_muted),
             );
             self.input_combo(ui, 260.0);
             if ui
-                .small_button("Refresh")
-                .on_hover_text("List input devices again (after plugging one in)")
+                .small_button(tr("Refresh"))
+                .on_hover_text(tr("List input devices again (after plugging one in)"))
                 .clicked()
             {
                 self.record.io.refresh = true;
@@ -517,7 +494,7 @@ impl Shell {
                 && !self.record.io.names.contains(name)
             {
                 ui.label(
-                    egui::RichText::new("Not connected: the default input will be used")
+                    egui::RichText::new(tr("Not connected: the default input will be used"))
                         .color(p.state_warn)
                         .size(11.0),
                 );
@@ -540,19 +517,19 @@ impl Shell {
             .io
             .chosen
             .clone()
-            .unwrap_or_else(|| "System default input".to_owned());
+            .unwrap_or_else(|| tr("System default input").to_owned());
         let id = ui.next_auto_id();
         egui::ComboBox::from_id_salt(("record-input", id))
             .width(width)
             .selected_text(current)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.record.io.chosen, None, "System default input");
+                ui.selectable_value(&mut self.record.io.chosen, None, tr("System default input"));
                 for name in &self.record.io.names {
                     ui.selectable_value(&mut self.record.io.chosen, Some(name.clone()), name);
                 }
             })
             .response
-            .on_hover_text("Microphone or line input used when recording audio");
+            .on_hover_text(tr("Microphone or line input used when recording audio"));
         if self.record.io.chosen != before {
             self.record.io.changed = true;
         }
@@ -590,6 +567,7 @@ impl Shell {
             source: ClipSource::Audio {
                 path: path.to_string_lossy().into_owned(),
             },
+            ..Default::default()
         });
         self.edit(Command::SetClips(out));
     }
@@ -671,6 +649,7 @@ mod tests {
             start: 16,
             length: 16,
             source: ClipSource::Pattern(pattern),
+            ..Default::default()
         }]));
         shell.playlist.marker = 16.0;
         shell.playlist.record_track = Some(2);

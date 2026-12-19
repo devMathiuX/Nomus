@@ -5,6 +5,7 @@
 //! * [`widgets`]: arc knobs, step cells and transport glyphs.
 //! * [`Shell`]: the main window layout.
 
+pub mod i18n;
 pub mod logo;
 pub mod mark_geometry;
 mod shell;

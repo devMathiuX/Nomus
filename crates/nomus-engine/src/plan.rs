@@ -110,7 +110,12 @@ fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
     /// One parameter's points in song ticks: (target, is pan, (tick, value)).
     type Curve = (LaneTarget, bool, Vec<(u64, f32)>);
     let mut curves: Vec<Curve> = Vec::new();
-    for clip in &project.playlist.clips {
+    for clip in project
+        .playlist
+        .clips
+        .iter()
+        .filter(|c| project.playlist.clip_audible(c))
+    {
         let ClipSource::Automation { target, points } = &clip.source else {
             continue;
         };
@@ -217,7 +222,12 @@ fn song_params(project: &Project, from: u64, to: u64) -> Vec<PlanParam> {
     use nomus_core::{AutomationTarget, ClipSource, PluginOwner};
     type Curve = ((ParamOwner, u32), Vec<(u64, f32)>);
     let mut curves: Vec<Curve> = Vec::new();
-    for clip in &project.playlist.clips {
+    for clip in project
+        .playlist
+        .clips
+        .iter()
+        .filter(|c| project.playlist.clip_audible(c))
+    {
         let ClipSource::Automation {
             target: AutomationTarget::PluginParam { owner, param },
             points,
@@ -364,6 +374,21 @@ pub struct PlanChannel {
     /// before the plan does) and each note's length gates it, so a clip stops at its
     /// right edge.
     pub clip_offset: Option<u32>,
+    /// Fade envelope of an audio clip (all zero for everything else).
+    pub clip_fade: ClipFade,
+}
+
+/// The fades of an audio clip, in ticks, as the engine needs them to shape the sound.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClipFade {
+    /// How far into the clip its note starts (the clip began before the plan does).
+    pub into: u32,
+    /// The whole clip's length.
+    pub total: u32,
+    /// Fade-in length.
+    pub fade_in: u32,
+    /// Fade-out length.
+    pub fade_out: u32,
 }
 
 /// Everything the audio thread needs, precomputed off-thread.
@@ -615,6 +640,7 @@ impl RenderPlan {
                     notes,
                     insert: ch.insert.min(MIXER_INSERTS),
                     clip_offset: None,
+                    clip_fade: ClipFade::default(),
                 }
             })
             .collect();
@@ -706,11 +732,12 @@ impl RenderPlan {
                     notes: Vec::new(),
                     insert: ch.insert.min(MIXER_INSERTS),
                     clip_offset: None,
+                    clip_fade: ClipFade::default(),
                 }
             })
             .collect();
         for clip in &project.playlist.clips {
-            if clip.end() <= from || clip.start >= to {
+            if clip.end() <= from || clip.start >= to || !project.playlist.clip_audible(clip) {
                 continue;
             }
             match &clip.source {
@@ -722,7 +749,8 @@ impl RenderPlan {
                     for (ch, out) in project.channels.iter().zip(channels.iter_mut()) {
                         if let Some(row) = pat.row(ch.id) {
                             for s in clip.start.max(from)..clip.end().min(to) {
-                                let st = row.steps[((s - clip.start) % plen) as usize];
+                                let st =
+                                    row.steps[((s - clip.start + clip.offset) % plen) as usize];
                                 if st.on {
                                     let v = f32::from(st.velocity) / 127.0;
                                     let slot = &mut out.steps[(s - from) as usize];
@@ -735,11 +763,18 @@ impl RenderPlan {
                             continue;
                         }
                         let clip_end = tick(clip.end()).min(tick(to));
-                        let mut pass = clip.start;
-                        while pass < clip.end() && pass < to {
+                        let clip_start = tick(clip.start);
+                        // A clip that starts `offset` steps into its pattern: the first
+                        // pass begins before the clip and its early notes are skipped.
+                        let mut pass = i64::from(clip.start) - i64::from(clip.offset % plen);
+                        while pass < i64::from(clip.end()) && pass < i64::from(to) {
                             for n in notes.iter().filter(|n| n.start < plen * TICKS_PER_STEP) {
-                                let start = tick(pass) + u64::from(n.start);
-                                if start < tick(from) || start >= clip_end {
+                                let Ok(start) = u64::try_from(
+                                    pass * i64::from(TICKS_PER_STEP) + i64::from(n.start),
+                                ) else {
+                                    continue;
+                                };
+                                if start < tick(from) || start < clip_start || start >= clip_end {
                                     continue;
                                 }
                                 let end = (start + u64::from(n.length)).min(clip_end);
@@ -750,7 +785,7 @@ impl RenderPlan {
                                     velocity: f32::from(n.velocity) / 127.0,
                                 });
                             }
-                            pass += plen;
+                            pass += i64::from(plen);
                         }
                     }
                 }
@@ -761,17 +796,19 @@ impl RenderPlan {
                     }
                     let sample = samples(path);
                     let start = clip.start.max(from);
-                    // Frames of the file already behind us when the plan starts.
+                    // Frames of the file before the plan starts: the clip's own offset
+                    // into the file plus what already played of the clip.
                     let offset = sample.as_ref().map_or(0, |s| {
-                        let seconds =
-                            f64::from(start - clip.start) * 15.0 / f64::from(project.bpm.max(1.0));
+                        let steps = start - clip.start + clip.offset;
+                        let seconds = f64::from(steps) * 15.0 / f64::from(project.bpm.max(1.0));
                         (seconds * f64::from(s.sample_rate)) as u32
                     });
                     let end = clip.end().min(to);
+                    let gain = clip.gain_linear();
                     channels.push(PlanChannel {
                         voice: PlanVoice::Sampler(sample),
-                        gain_l: 1.0,
-                        gain_r: 1.0,
+                        gain_l: gain,
+                        gain_r: gain,
                         steps: vec![0.0; len as usize],
                         notes: vec![PlanNote {
                             start: ((start - from) * TICKS_PER_STEP),
@@ -781,6 +818,12 @@ impl RenderPlan {
                         }],
                         insert: 0,
                         clip_offset: Some(offset),
+                        clip_fade: ClipFade {
+                            into: (start - clip.start) * TICKS_PER_STEP,
+                            total: clip.length * TICKS_PER_STEP,
+                            fade_in: clip.fade_in,
+                            fade_out: clip.fade_out,
+                        },
                     });
                 }
             }
