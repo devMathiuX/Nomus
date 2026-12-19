@@ -8,6 +8,7 @@ use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, FxSync, MIXER_TRACK
 
 pub use file::FileRequest;
 
+use crate::i18n::{self, tr};
 use crate::logo;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Glyph, KnobEdit, StepEdit};
@@ -225,12 +226,26 @@ impl Tab {
     ];
 
     fn label(self) -> &'static str {
-        match self {
+        tr(match self {
             Self::ChannelRack => "Channel Rack",
             Self::PianoRoll => "Piano Roll",
             Self::Playlist => "Playlist",
             Self::Mixer => "Mixer",
+        })
+    }
+
+    /// Name used in the settings file.
+    fn key(self) -> &'static str {
+        match self {
+            Self::ChannelRack => "channel_rack",
+            Self::PianoRoll => "piano_roll",
+            Self::Playlist => "playlist",
+            Self::Mixer => "mixer",
         }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == key)
     }
 }
 
@@ -263,6 +278,12 @@ pub struct Shell {
     settings_open: bool,
     /// View shown in the bottom panel under the main one (`None` = closed).
     dock: Option<Tab>,
+    /// Height of the bottom panel, remembered between sessions.
+    dock_h: f32,
+    /// The Playlist and Piano Roll scroll to keep the playhead in view.
+    follow: bool,
+    /// Show the velocity graph of the selected channel in the Channel Rack.
+    velocity_graph: bool,
     /// `egui` time of the current frame.
     frame_time: f64,
     /// The user asked to check for updates (from the About window).
@@ -329,12 +350,15 @@ impl Shell {
             project,
             history: History::new(),
             palette,
-            tab: Tab::ChannelRack,
+            tab: Tab::Playlist,
             pattern,
             browser_open: true,
             about_open: false,
             settings_open: false,
             dock: Some(Tab::ChannelRack),
+            dock_h: 260.0,
+            follow: true,
+            velocity_graph: false,
             frame_time: 0.0,
             update_check_requested: false,
             reduce_motion: false,
@@ -586,8 +610,9 @@ impl Shell {
         egui::Panel::top("top_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(self.palette.bg_base)
-                    .inner_margin(vec2(10.0, 6.0)),
+                    .fill(self.palette.bg_surface)
+                    .stroke(Stroke::new(1.0, self.palette.line_subtle))
+                    .inner_margin(vec2(10.0, 7.0)),
             )
             .show(ui, |ui| self.top_bar(ui, now, beat));
 
@@ -615,7 +640,7 @@ impl Shell {
                 let framed = egui::Frame::new()
                     .fill(self.palette.bg_surface)
                     .corner_radius(CornerRadius::same(8))
-                    .inner_margin(12.0)
+                    .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         self.view(ui, self.tab, beat);
@@ -671,7 +696,7 @@ impl Shell {
         }
     }
 
-    /// Play, stop, record-arm and metronome buttons.
+    /// Play, stop, record-arm, metronome and count-in buttons.
     fn transport_buttons(&mut self, ui: &mut Ui, now: f64) {
         let p = self.palette;
         let keys = |a| {
@@ -687,47 +712,59 @@ impl Shell {
             keys(command_palette::Action::ToggleRecord),
             keys(command_palette::Action::ToggleMetronome),
         );
-        let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 26.0)
-            .on_hover_text(format!("Play / pause{play_keys}"));
+        let play = widgets::glyph_button(ui, &p, Glyph::Play, self.transport.playing, 28.0)
+            .on_hover_text(format!("{}{play_keys}", tr("Play / pause")));
         if play.clicked() && !self.transport.playing {
             self.toggle_play(now);
         }
-        let stop = widgets::glyph_button(ui, &p, Glyph::Stop, false, 26.0)
-            .on_hover_text(format!("Stop{play_keys}"));
+        let stop = widgets::glyph_button(ui, &p, Glyph::Stop, false, 28.0)
+            .on_hover_text(format!("{}{play_keys}", tr("Stop")));
         if stop.clicked() && self.transport.playing {
             self.toggle_play(now);
         }
-        let rec = widgets::glyph_button(ui, &p, Glyph::Record, self.record.armed, 26.0)
+        let rec = widgets::glyph_button(ui, &p, Glyph::Record, self.record.armed, 28.0)
             .on_hover_text(format!(
-                "Record arm{rec_keys}. Pattern mode: MIDI notes into the pattern. \
-                 Song mode: the audio input, as a clip where playback starts."
+                "{}{rec_keys}. {}",
+                tr("Record arm"),
+                tr(
+                    "Pattern mode: MIDI notes into the pattern. Song mode: the audio input, \
+                    as a clip where playback starts."
+                )
             ));
         if rec.clicked() {
             self.toggle_record();
         }
-        let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 26.0)
-            .on_hover_text(format!("Metronome{metro_keys}"));
+        let metro = widgets::glyph_button(ui, &p, Glyph::Metronome, self.metronome, 28.0)
+            .on_hover_text(format!("{}{metro_keys}", tr("Metronome")));
         if metro.clicked() {
             self.toggle_metronome();
+        }
+        let count = widgets::glyph_button(ui, &p, Glyph::CountIn, self.playlist.count_in, 28.0)
+            .on_hover_text(tr("Count-in: one bar of clicks before recording starts"));
+        if count.clicked() {
+            self.playlist.count_in = !self.playlist.count_in;
         }
     }
 
     fn top_bar(&mut self, ui: &mut Ui, now: f64, beat: f64) {
         let p = self.palette;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // 1. File and transport.
             let lit = logo::lit_cells(self.transport.playing, beat, self.reduce_motion);
             let r = logo::mark(ui, 26.0, &p, lit).interact(egui::Sense::click());
-            if r.on_hover_text("About Nomus").clicked() {
+            if r.on_hover_text(tr("About Nomus")).clicked() {
                 self.about_open = true;
             }
             ui.add_space(4.0);
             self.file_menu(ui);
-            ui.add_space(8.0);
-
+            widgets::divider(ui, &p, 26.0);
             self.transport_buttons(ui, now);
-            self.mode_toggle(ui);
-            ui.add_space(12.0);
+            widgets::divider(ui, &p, 26.0);
 
+            // 2. Time and tempo.
+            self.mode_toggle(ui);
+            ui.add_space(4.0);
             let mut bpm = self.project.bpm;
             let drag = ui
                 .add(
@@ -735,71 +772,35 @@ impl Shell {
                         .range(nomus_core::MIN_BPM..=nomus_core::MAX_BPM)
                         .speed(0.25)
                         .fixed_decimals(1)
-                        .suffix(" BPM"),
+                        .custom_formatter(|v, _| format!("{v:.1}")),
                 )
-                .on_hover_text("Tempo. Drag or type a value.");
+                .on_hover_text(tr("Tempo. Drag or type a value."));
+            ui.label(RichText::new("BPM").size(10.0).color(p.text_muted));
             self.bpm_edit(&drag, bpm);
             self.time_signature(ui);
-            self.swing_knob(ui);
-
+            ui.add_space(4.0);
             self.position_display(ui, beat);
 
+            // 3. System.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::glyph_button(ui, &p, Glyph::Gear, self.settings_open, 26.0)
-                    .on_hover_text("Settings: theme, sample folders, keyboard shortcuts")
+                if widgets::glyph_button(ui, &p, Glyph::Gear, self.settings_open, 28.0)
+                    .on_hover_text(tr("Settings: language, theme, sample folders, shortcuts"))
                     .clicked()
                 {
                     self.settings_open = !self.settings_open;
                 }
-                ui.add_space(8.0);
-                let (dsp, tip) = if self.engine.is_some() {
-                    (
-                        format!("DSP {:>3.0}%", self.dsp_load * 100.0),
-                        "Audio engine load",
-                    )
+                ui.add_space(6.0);
+                let tip = if self.engine.is_some() {
+                    tr("Master peak level")
                 } else {
-                    ("DSP  off".to_owned(), "No audio output device found")
+                    tr("No audio output device found")
                 };
-                ui.label(
-                    RichText::new(dsp)
-                        .font(FontId::monospace(12.0))
-                        .color(p.text_muted),
-                )
-                .on_hover_text(tip);
-                ui.add_space(8.0);
-                widgets::peak_meter(ui, &p, self.meter, vec2(64.0, 12.0))
-                    .on_hover_text("Master peak level");
-                ui.add_space(12.0);
-                let name = self
-                    .project
-                    .pattern(self.pattern)
-                    .map_or("–", |x| x.name.as_str())
-                    .to_owned();
-                egui::ComboBox::from_id_salt("pattern_selector")
-                    .selected_text(name)
-                    .show_ui(ui, |ui| {
-                        let mut chosen = self.pattern;
-                        for pat in &self.project.patterns {
-                            ui.selectable_value(&mut chosen, pat.id, &pat.name);
-                        }
-                        self.pattern = chosen;
-                    })
-                    .response
-                    .on_hover_text("Current pattern");
-                self.pattern_menu(ui);
-                self.variation_strip(ui);
-                if ui.button("+").on_hover_text("New pattern").clicked() {
-                    let cmd = Command::new_pattern(&self.project);
-                    if let Command::AddPattern { pattern, .. } = &cmd {
-                        self.pattern = pattern.id;
-                    }
-                    self.edit(cmd);
-                }
+                widgets::peak_meter(ui, &p, self.meter, vec2(72.0, 10.0)).on_hover_text(tip);
             });
         });
     }
 
-    /// The song position: minutes:seconds, then bar:beat:step.
+    /// The song position in a dark capsule: minutes:seconds, then bar:beat:step.
     fn position_display(&self, ui: &mut Ui, beat: f64) {
         let p = self.palette;
         let at = if self.song_mode {
@@ -808,24 +809,31 @@ impl Shell {
         } else {
             (beat * 4.0).max(0.0)
         };
-        // Time first (minutes:seconds.hundredths), then bar:beat:step.
-        ui.label(
-            RichText::new(format_time(self.steps_to_seconds(at)))
-                .font(FontId::monospace(18.0))
-                .color(p.text_primary),
-        )
-        .on_hover_text("Song position (minutes : seconds)");
         let steps = at.floor() as u64;
         let per_bar = u64::from(self.project.time_signature.numerator.max(1)) * 4;
         let bar = steps / per_bar + 1;
         let beat_in_bar = (steps % per_bar) / 4 + 1;
         let step = steps % 4 + 1;
-        ui.label(
-            RichText::new(format!("{bar}:{beat_in_bar}:{step}"))
-                .font(FontId::monospace(12.0))
-                .color(p.text_muted),
-        )
-        .on_hover_text("Bar : beat : step");
+        egui::Frame::new()
+            .fill(p.bg_deep)
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 3))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // Monospaced digits keep the clock from jumping while it runs.
+                ui.label(
+                    RichText::new(format_time(self.steps_to_seconds(at)))
+                        .font(FontId::monospace(18.0))
+                        .color(p.text_primary),
+                )
+                .on_hover_text(tr("Song position (minutes : seconds)"));
+                ui.label(
+                    RichText::new(format!("{bar}:{beat_in_bar}:{step}"))
+                        .font(FontId::monospace(12.0))
+                        .color(p.text_muted),
+                )
+                .on_hover_text(tr("Bar : beat : step"));
+            });
     }
 
     /// Live tempo preview while dragging; one undoable edit per gesture or typed value.
@@ -854,8 +862,9 @@ impl Shell {
         let p = self.palette;
         let (r, edit) = widgets::knob(ui, &p, self.project.swing, 0.0..=1.0, 0.0, 22.0);
         r.on_hover_text(format!(
-            "Swing {:.0}%  (drag, double-click = straight)",
-            self.project.swing * 100.0
+            "Swing {:.0}%  ({})",
+            self.project.swing * 100.0,
+            tr("drag, double-click = straight")
         ));
         match edit {
             KnobEdit::Preview(v) => {
@@ -890,7 +899,7 @@ impl Shell {
                 }
             })
             .response
-            .on_hover_text("Time signature");
+            .on_hover_text(tr("Time signature"));
         if chosen != ts {
             self.edit(Command::SetTimeSignature(chosen));
         }
@@ -899,11 +908,11 @@ impl Shell {
     fn browser(&mut self, ui: &mut Ui) {
         let p = self.palette;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("BROWSER").size(11.0).color(p.text_muted));
+            ui.label(RichText::new(tr("BROWSER")).size(11.0).color(p.text_muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let showing = &mut self.plugins.showing;
-                ui.selectable_value(showing, true, "Plugins");
-                ui.selectable_value(showing, false, "Samples");
+                ui.selectable_value(showing, true, tr("Plugins"));
+                ui.selectable_value(showing, false, tr("Samples"));
             });
         });
         ui.add_space(4.0);
@@ -914,44 +923,57 @@ impl Shell {
         }
     }
 
-    /// The Settings window: appearance and keyboard shortcuts.
+    /// The Settings window, centred: language, appearance, folders and shortcuts.
     fn settings_window(&mut self, ui: &mut Ui) {
         if !self.settings_open {
             return;
         }
         let mut open = true;
-        egui::Window::new("Settings")
+        egui::Window::new(tr("Settings"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .min_width(380.0)
             .show(ui.ctx(), |ui| {
                 let p = self.palette;
-                ui.label(RichText::new("APPEARANCE").size(11.0).color(p.text_muted));
+                let heading = |ui: &mut Ui, text: &str| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(text).size(11.0).color(p.text_muted));
+                };
+                heading(ui, tr("LANGUAGE"));
+                let mut lang = i18n::language();
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut lang, i18n::Language::English, "English");
+                    ui.selectable_value(&mut lang, i18n::Language::Spanish, "Español");
+                });
+                if lang != i18n::language() {
+                    i18n::set_language(lang);
+                    self.keys.settings_changed = true;
+                }
+                ui.add_space(6.0);
+                heading(ui, tr("APPEARANCE"));
                 let mut light = !self.palette.dark;
                 ui.horizontal(|ui| {
-                    ui.label("Theme");
-                    ui.selectable_value(&mut light, false, "Dark");
-                    ui.selectable_value(&mut light, true, "Light (Nomus Paper)");
+                    ui.label(tr("Theme"));
+                    ui.selectable_value(&mut light, false, tr("Dark"));
+                    ui.selectable_value(&mut light, true, tr("Light (Nomus Paper)"));
                 });
                 if light == self.palette.dark {
                     self.set_light_theme(ui.ctx(), light);
                 }
                 if ui
-                    .checkbox(&mut self.reduce_motion, "Reduce motion")
+                    .checkbox(&mut self.reduce_motion, tr("Reduce motion"))
                     .changed()
                 {
                     self.keys.settings_changed = true;
                 }
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("SAMPLE FOLDERS")
-                        .size(11.0)
-                        .color(p.text_muted),
-                );
+                ui.add_space(6.0);
+                heading(ui, tr("SAMPLE FOLDERS"));
                 self.sample_folder_settings(ui);
-                ui.add_space(8.0);
-                ui.label(RichText::new("KEYBOARD").size(11.0).color(p.text_muted));
-                if ui.button("Keyboard shortcuts…").clicked() {
+                ui.add_space(6.0);
+                heading(ui, tr("KEYBOARD"));
+                if ui.button(tr("Keyboard shortcuts…")).clicked() {
                     self.keys.open = true;
                 }
             });
@@ -968,7 +990,8 @@ impl Shell {
     }
 
     /// The bottom panel: a second view under the main one (like the Channel Rack under
-    /// the Playlist), so both can be used at once. Resizable; closes from its header.
+    /// the Playlist), so both can be used at once. Resizable; its height and view are
+    /// remembered. The view never grows the panel: what does not fit scrolls.
     fn dock_panel(&mut self, ui: &mut Ui, beat: f64) {
         let Some(mut dock) = self.dock else {
             return;
@@ -981,19 +1004,21 @@ impl Shell {
                 .unwrap_or(Tab::ChannelRack);
         }
         let p = self.palette;
+        let max_h = (ui.available_height() - 160.0).max(140.0);
         let shown = egui::Panel::bottom("dock")
             .resizable(true)
-            .default_size(250.0)
+            .default_size(self.dock_h.clamp(120.0, max_h))
             .min_size(120.0)
+            .max_size(max_h)
             .frame(
                 egui::Frame::new()
                     .fill(p.bg_surface)
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 12,
+                        left: 10,
+                        right: 10,
                         top: 6,
-                        bottom: 10,
+                        bottom: 8,
                     })
                     .outer_margin(egui::Margin {
                         top: 6,
@@ -1012,24 +1037,40 @@ impl Shell {
                         });
                         if ui.selectable_label(on, text).clicked() {
                             self.dock = Some(t);
+                            self.keys.settings_changed = true;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .small_button("x")
-                            .on_hover_text("Close the bottom panel")
+                            .small_button("×")
+                            .on_hover_text(tr("Close the bottom panel"))
                             .clicked()
                         {
                             self.dock = None;
+                            self.keys.settings_changed = true;
                         }
                     });
                 });
                 ui.add_space(4.0);
+                // A fixed area: the view inside cannot make the panel taller.
+                let rect = ui.available_rect_before_wrap();
+                ui.allocate_rect(rect, egui::Sense::hover());
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                child.set_clip_rect(rect.intersect(ui.clip_rect()));
                 if let Some(chosen) = self.dock {
                     let shown = if chosen == self.tab { dock } else { chosen };
-                    self.view(ui, shown, beat);
+                    self.view(&mut child, shown, beat);
                 }
             });
+        let h = shown.response.rect.height();
+        if (h - self.dock_h).abs() > 1.0 && !ui.input(|i| i.pointer.any_down()) {
+            self.dock_h = h;
+            self.keys.settings_changed = true;
+        }
         if dock == Tab::ChannelRack
             && let Some(payload) = shown
                 .response
@@ -1075,26 +1116,176 @@ impl Shell {
                         Stroke::new(2.0, p.accent_pulse),
                     );
                 }
-                if r.clicked() {
+                if r.clicked() && self.tab != t {
                     self.tab = t;
+                    self.keys.settings_changed = true;
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let open = self.dock.is_some();
-                if widgets::glyph_button(ui, &p, Glyph::Dock, open, 24.0)
-                    .on_hover_text("Bottom panel: a second view under this one")
+                if widgets::glyph_button(ui, &p, Glyph::Dock, open, 26.0)
+                    .on_hover_text(tr("Bottom panel: a second view under this one"))
                     .clicked()
                 {
                     self.dock = if open { None } else { Some(Tab::ChannelRack) };
+                    self.keys.settings_changed = true;
                 }
             });
         });
     }
 
+    /// The Channel Rack toolbar: the pattern being edited, its variations, length and
+    /// swing, and the velocity graph switch.
+    fn rack_toolbar(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let name = self
+                .project
+                .pattern(self.pattern)
+                .map_or("–", |x| x.name.as_str())
+                .to_owned();
+            egui::ComboBox::from_id_salt("pattern_selector")
+                .selected_text(name)
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    let mut chosen = self.pattern;
+                    for pat in &self.project.patterns {
+                        ui.selectable_value(&mut chosen, pat.id, &pat.name);
+                    }
+                    self.pattern = chosen;
+                })
+                .response
+                .on_hover_text(tr("Pattern being edited"));
+            if widgets::glyph_button(ui, &p, Glyph::Plus, false, 24.0)
+                .on_hover_text(tr("New pattern"))
+                .clicked()
+            {
+                let cmd = Command::new_pattern(&self.project);
+                if let Command::AddPattern { pattern, .. } = &cmd {
+                    self.pattern = pattern.id;
+                }
+                self.edit(cmd);
+            }
+            self.pattern_menu(ui);
+            self.variation_strip(ui);
+            widgets::divider(ui, &p, 22.0);
+            self.steps_control(ui);
+            widgets::divider(ui, &p, 22.0);
+            self.swing_knob(ui);
+            widgets::divider(ui, &p, 22.0);
+            if widgets::glyph_button(ui, &p, Glyph::Graph, self.velocity_graph, 24.0)
+                .on_hover_text(tr(
+                    "Velocity graph: the level of every step of the selected channel",
+                ))
+                .clicked()
+            {
+                self.velocity_graph = !self.velocity_graph;
+            }
+        });
+    }
+
+    /// FL Studio's graph editor: one bar per step of the selected channel; drag over the
+    /// bars to set each step's velocity (its level). One undo step per gesture.
+    fn velocity_graph(&mut self, ui: &mut Ui, pattern: &nomus_core::Pattern, steps_x: f32) {
+        let p = self.palette;
+        let Some(channel) = self.selected_channel() else {
+            return;
+        };
+        let name = self
+            .project
+            .channel(channel)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("VELOCITY")).size(10.0).color(p.text_muted));
+            ui.label(RichText::new(name).size(11.0).color(p.text_primary));
+        });
+        // Bars line up with the step cells above (22 points wide, 6 apart).
+        let offset = (steps_x - ui.cursor().left()).max(0.0);
+        let width = f32::from(pattern.length) * 28.0;
+        ui.horizontal(|ui| {
+            ui.add_space(offset);
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0), egui::Sense::drag());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, CornerRadius::same(6), p.bg_deep);
+            let mut steps: Vec<nomus_core::Step> = (0..pattern.length)
+                .map(|i| pattern.step(channel, i))
+                .collect();
+            if let Some(q) = resp.interact_pointer_pos() {
+                let i = ((q.x - rect.left()) / 28.0).floor();
+                if i >= 0.0 && (i as usize) < steps.len() {
+                    let v = (1.0 - (q.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                    let step = &mut steps[i as usize];
+                    if step.on {
+                        step.velocity = (v * 126.0).round() as u8 + 1;
+                        let _ = Command::SetStep {
+                            pattern: pattern.id,
+                            channel,
+                            index: i as u16,
+                            step: *step,
+                        }
+                        .apply(&mut self.project);
+                        self.plan_dirty = true;
+                    }
+                }
+            }
+            if resp.drag_started() {
+                self.patterns.graph_start = pattern.row(channel).map(|r| r.steps.clone());
+            }
+            if resp.drag_stopped()
+                && let Some(before) = self.patterns.graph_start.take()
+            {
+                let after = self
+                    .project
+                    .pattern(pattern.id)
+                    .and_then(|x| x.row(channel))
+                    .map(|r| r.steps.clone());
+                if after.as_ref() != Some(&before) {
+                    let _ = Command::SetRow {
+                        pattern: pattern.id,
+                        channel,
+                        steps: Some(before),
+                    }
+                    .apply(&mut self.project);
+                    self.edit(Command::SetRow {
+                        pattern: pattern.id,
+                        channel,
+                        steps: after,
+                    });
+                }
+            }
+            for (i, step) in steps.iter().enumerate() {
+                let x = rect.left() + i as f32 * 28.0;
+                // Off steps show as a stub: they have no level to set.
+                let h = if step.on {
+                    f32::from(step.velocity) / 127.0 * (rect.height() - 6.0)
+                } else {
+                    3.0
+                };
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(x + 6.0, rect.bottom() - 3.0 - h),
+                    egui::pos2(x + 22.0, rect.bottom() - 3.0),
+                );
+                let color = if step.on {
+                    p.accent_ion
+                } else {
+                    p.line_subtle.gamma_multiply(0.6)
+                };
+                painter.rect_filled(bar, CornerRadius::same(2), color);
+            }
+            resp.on_hover_text(tr(
+                "Drag up or down over the bars to change each step's level",
+            ));
+        });
+    }
+
+    #[allow(clippy::too_many_lines)] // one row per channel, then the graph
     fn channel_rack(&mut self, ui: &mut Ui, beat: f64) {
         let p = self.palette;
-        ui.horizontal(|ui| self.steps_control(ui));
-        ui.add_space(4.0);
+        self.rack_toolbar(ui);
+        ui.add_space(6.0);
         let Some(pattern) = self.project.pattern(self.pattern).cloned() else {
             self.pattern = self.project.patterns[0].id;
             return;
@@ -1111,65 +1302,79 @@ impl Shell {
         let mut open_editor = None;
         let mut open_piano = None;
         let mut automate = None;
-        for (index, ch) in self.project.channels.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let audible = !ch.mute && (!any_solo || ch.solo);
-                if widgets::led(ui, audible, p.accent_pulse, &p, 14.0)
-                    .on_hover_text("Mute (click) / solo (Ctrl+click)")
-                    .clicked()
-                {
-                    if ui.input(|i| i.modifiers.command) {
-                        cmds.push(Command::SetChannelSolo {
-                            channel: ch.id,
-                            solo: !ch.solo,
+        let mut steps_x = 0.0;
+        let graph = self.velocity_graph;
+        egui::ScrollArea::vertical()
+            .id_salt("rack")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (index, ch) in self.project.channels.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let audible = !ch.mute && (!any_solo || ch.solo);
+                        if widgets::led(ui, audible, p.accent_pulse, &p, 14.0)
+                            .on_hover_text(tr("Mute (click) / solo (Ctrl+click)"))
+                            .clicked()
+                        {
+                            if ui.input(|i| i.modifiers.command) {
+                                cmds.push(Command::SetChannelSolo {
+                                    channel: ch.id,
+                                    solo: !ch.solo,
+                                });
+                            } else {
+                                cmds.push(Command::SetChannelMute {
+                                    channel: ch.id,
+                                    mute: !ch.mute,
+                                });
+                            }
+                        }
+                        let (r, edit) = widgets::knob(ui, &p, ch.volume, 0.0..=1.25, 0.8, 22.0);
+                        r.on_hover_text(format!(
+                            "Volume {:.0}%  (drag, Shift = fine, double-click = reset)",
+                            ch.volume * 100.0
+                        ));
+                        let id = ch.id;
+                        knob_edit(edit, &mut preview, &mut cmds, |v| {
+                            Command::SetChannelVolume {
+                                channel: id,
+                                volume: v,
+                            }
                         });
-                    } else {
-                        cmds.push(Command::SetChannelMute {
-                            channel: ch.id,
-                            mute: !ch.mute,
+                        let (r, edit) =
+                            widgets::knob(ui, &p, (ch.pan + 1.0) * 0.5, 0.0..=1.0, 0.5, 22.0);
+                        r.on_hover_text(format!(
+                            "Pan {:+.0}  (drag, double-click = centre)",
+                            ch.pan * 100.0
+                        ));
+                        knob_edit(edit, &mut preview, &mut cmds, |v| Command::SetChannelPan {
+                            channel: id,
+                            pan: v * 2.0 - 1.0,
                         });
-                    }
+                        let r = channel_name_button(ui, &p, &ch.name, selected == Some(ch.id));
+                        if r.clicked() {
+                            open_editor = Some(ch.id);
+                        }
+                        r.context_menu(|ui| match channel_menu(ui, ch) {
+                            Some(MenuAction::Edit(c)) => cmds.push(*c),
+                            Some(MenuAction::PianoRoll) => open_piano = Some(ch.id),
+                            Some(MenuAction::Automate(t)) => automate = Some(t),
+                            None => {}
+                        });
+                        ui.add_space(6.0);
+                        steps_x = ui.cursor().left();
+                        let mut edits = RackEdits {
+                            cmds: &mut cmds,
+                            preview: &mut preview,
+                            auditions: &mut auditions,
+                        };
+                        step_row(ui, &p, &pattern, ch.id, index, playhead, &mut edits);
+                    });
                 }
-                let (r, edit) = widgets::knob(ui, &p, ch.volume, 0.0..=1.25, 0.8, 22.0);
-                r.on_hover_text(format!(
-                    "Volume {:.0}%  (drag, Shift = fine, double-click = reset)",
-                    ch.volume * 100.0
-                ));
-                let id = ch.id;
-                knob_edit(edit, &mut preview, &mut cmds, |v| {
-                    Command::SetChannelVolume {
-                        channel: id,
-                        volume: v,
-                    }
-                });
-                let (r, edit) = widgets::knob(ui, &p, (ch.pan + 1.0) * 0.5, 0.0..=1.0, 0.5, 22.0);
-                r.on_hover_text(format!(
-                    "Pan {:+.0}  (drag, double-click = centre)",
-                    ch.pan * 100.0
-                ));
-                knob_edit(edit, &mut preview, &mut cmds, |v| Command::SetChannelPan {
-                    channel: id,
-                    pan: v * 2.0 - 1.0,
-                });
-                let r = channel_name_button(ui, &p, &ch.name, selected == Some(ch.id));
-                if r.clicked() {
-                    open_editor = Some(ch.id);
-                }
-                r.context_menu(|ui| match channel_menu(ui, ch) {
-                    Some(MenuAction::Edit(c)) => cmds.push(*c),
-                    Some(MenuAction::PianoRoll) => open_piano = Some(ch.id),
-                    Some(MenuAction::Automate(t)) => automate = Some(t),
-                    None => {}
-                });
                 ui.add_space(6.0);
-                let mut edits = RackEdits {
-                    cmds: &mut cmds,
-                    preview: &mut preview,
-                    auditions: &mut auditions,
-                };
-                step_row(ui, &p, &pattern, ch.id, index, playhead, &mut edits);
+                ui.horizontal(|ui| self.add_channel_menu(ui));
+                if graph {
+                    self.velocity_graph(ui, &pattern, steps_x);
+                }
             });
-        }
         if let Some(id) = open_piano {
             self.open_piano_roll(id);
         }
@@ -1183,8 +1388,6 @@ impl Shell {
             self.editing = open_editor;
         }
         self.apply_rack_edits(preview, cmds, auditions);
-        ui.add_space(6.0);
-        self.add_channel_menu(ui);
     }
 
     fn apply_rack_edits(

@@ -22,7 +22,7 @@ impl Shell {
     pub(super) fn add_channel_menu(&mut self, ui: &mut Ui) {
         let mut add = None;
         let mut add_sample = None;
-        ui.menu_button("+ Add channel", |ui| {
+        ui.menu_button(crate::i18n::tr("+ Add channel"), |ui| {
             let options: [(&str, Instrument); 4] = [
                 ("Kick", Instrument::Drum(DrumVoice::Kick)),
                 ("Snare", Instrument::Drum(DrumVoice::Snare)),
@@ -39,9 +39,9 @@ impl Shell {
             if ui
                 .add_enabled(
                     selected.is_some(),
-                    egui::Button::new("Sampler (selected file)"),
+                    egui::Button::new(crate::i18n::tr("Sampler (selected file)")),
                 )
-                .on_disabled_hover_text("Select a sample in the browser first")
+                .on_disabled_hover_text(crate::i18n::tr("Select a sample in the browser first"))
                 .clicked()
             {
                 add_sample = selected;
@@ -107,14 +107,16 @@ impl Shell {
                             RichText::new(format!("{secs:.2} s · {rate} Hz · one-shot"))
                                 .color(p.text_muted),
                         ),
-                        None => ui
-                            .label(RichText::new("File missing or unreadable").color(p.state_warn)),
+                        None => ui.label(
+                            RichText::new(crate::i18n::tr("File missing or unreadable"))
+                                .color(p.state_warn),
+                        ),
                     };
                     let can_replace = selected.is_some();
                     if ui
                         .add_enabled(
                             can_replace,
-                            egui::Button::new("Use file selected in browser"),
+                            egui::Button::new(crate::i18n::tr("Use file selected in browser")),
                         )
                         .clicked()
                     {

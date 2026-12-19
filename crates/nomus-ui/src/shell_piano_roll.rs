@@ -13,6 +13,7 @@ use nomus_engine::{EngineCommand, MAX_CHANNELS};
 
 use super::Shell;
 use super::view::{ViewNav, ZoomRange};
+use crate::i18n::tr;
 
 /// Height of one key row, in points.
 const ROW_H: f32 = 14.0;
@@ -297,7 +298,9 @@ impl Shell {
     pub(super) fn piano_roll(&mut self, ui: &mut Ui, beat: f64) {
         let p = self.palette;
         let Some(channel) = self.piano_channel() else {
-            ui.label(RichText::new("Add a channel to write notes.").color(p.text_muted));
+            ui.label(
+                RichText::new(crate::i18n::tr("Add a channel to write notes.")).color(p.text_muted),
+            );
             return;
         };
         let notes: Vec<Note> = self
@@ -342,6 +345,19 @@ impl Shell {
             let steps = (beat * 4.0).rem_euclid(f64::from(length.max(1)));
             steps as f32 * w + KEYS_W
         });
+        // Follow the playhead (the Playlist's switch): turn the page when it leaves the view.
+        if self.follow
+            && jump.is_none()
+            && beat >= 0.0
+            && let Some(x) = playhead
+        {
+            let offset = self.piano.nav.offset();
+            let x = x - KEYS_W;
+            let view_w = view.width() - KEYS_W;
+            if x < offset.x || x > offset.x + view_w - 16.0 {
+                area = area.scroll_offset(vec2((x - view_w * 0.1).max(0.0), offset.y));
+            }
+        }
         let out = area.show_viewport(ui, |ui, viewport| {
             self.piano_grid(ui, viewport, content, channel, &notes, playhead);
         });
@@ -370,48 +386,47 @@ impl Shell {
                 self.piano.channel = Some(chosen);
                 self.piano.selected.clear();
             }
-            ui.add_space(12.0);
-            ui.label(RichText::new("SNAP").size(11.0).color(p.text_muted));
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Snap")).size(11.0).color(p.text_muted));
             egui::ComboBox::from_id_salt("piano_snap")
-                .selected_text(self.piano.snap.label())
+                .width(80.0)
+                .selected_text(tr(self.piano.snap.label()))
                 .show_ui(ui, |ui| {
                     for s in Snap::ALL {
-                        ui.selectable_value(&mut self.piano.snap, s, s.label());
+                        ui.selectable_value(&mut self.piano.snap, s, tr(s.label()));
                     }
                 });
-            let scope = if self.piano.selected.is_empty() {
-                "all"
+            let tip = if self.piano.selected.is_empty() {
+                tr("Snap the starts of all notes to the grid (Q)")
             } else {
-                "selected"
+                tr("Snap the starts of the selected notes to the grid (Q)")
             };
-            if ui
-                .button("Quantize")
-                .on_hover_text(format!("Snap the starts of {scope} notes to the grid (Q)"))
-                .clicked()
-            {
+            if ui.button(tr("Quantize")).on_hover_text(tip).clicked() {
                 self.quantize(channel, notes);
             }
-            ui.add_space(12.0);
-            ui.add_space(12.0);
-            ui.label(RichText::new("ZOOM").size(11.0).color(p.text_muted));
+            super::widgets::divider(ui, &p, 22.0);
+            if super::widgets::glyph_button(
+                ui,
+                &p,
+                super::widgets::Glyph::Follow,
+                self.follow,
+                26.0,
+            )
+            .on_hover_text(tr("Follow the playhead: the view scrolls with playback"))
+            .clicked()
+            {
+                self.follow = !self.follow;
+                self.keys.settings_changed = true;
+            }
+            ui.spacing_mut().slider_width = 90.0;
             ui.add(
                 egui::Slider::new(&mut self.piano.step_w, ZOOM.min..=ZOOM.max)
                     .logarithmic(true)
                     .show_value(false),
             )
-            .on_hover_text(
-                "Ctrl + mouse wheel zooms at the cursor. Page Up / Page Down also zoom.",
-            );
-            ui.add_space(12.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Click: draw · right-drag: erase · Ctrl+wheel: zoom")
-                        .size(11.0)
-                        .color(p.text_muted),
-                )
-                .truncate(),
-            )
-            .on_hover_text(MOUSE_HELP);
+            .on_hover_text(tr("Zoom (Ctrl + mouse wheel)"));
+            super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Help, false, 22.0)
+                .on_hover_text(MOUSE_HELP);
         });
     }
 

@@ -30,7 +30,7 @@ pub fn paint_mark(painter: &Painter, rect: Rect, palette: &Palette, lit: u8) {
     }
     for (i, cell) in CELLS.iter().enumerate() {
         let color = if (i as u8) < lit {
-            palette.accent_pulse
+            palette.brand
         } else {
             palette.bg_raised
         };
@@ -83,11 +83,7 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
                 );
             }
             for cell in CELLS {
-                rgb = blend(
-                    rgb,
-                    p.accent_pulse,
-                    aa(rounded_rect_sdf(m, cell, RADIUS) * k),
-                );
+                rgb = blend(rgb, p.brand, aa(rounded_rect_sdf(m, cell, RADIUS) * k));
             }
             out.extend([
                 rgb[0] as u8,
@@ -127,7 +123,7 @@ pub fn paint_lockup(painter: &Painter, origin: Pos2, height: f32, palette: &Pale
     // The "o" becomes a filled circle in the accent colour: the pulse dot.
     let o_r = height * 0.24;
     let o_c = pos2(n.right() + o_r + height * 0.04, y + height * 0.1);
-    painter.circle_filled(o_c, o_r, palette.accent_pulse);
+    painter.circle_filled(o_c, o_r, palette.brand);
     painter.text(
         pos2(o_c.x + o_r + height * 0.04, y),
         egui::Align2::LEFT_CENTER,

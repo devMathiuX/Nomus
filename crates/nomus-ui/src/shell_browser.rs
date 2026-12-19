@@ -165,7 +165,7 @@ impl Shell {
         for path in &self.browser.custom {
             ui.horizontal(|ui| {
                 ui.label(path.display().to_string());
-                if ui.small_button("Remove").clicked() {
+                if ui.small_button(crate::i18n::tr("Remove")).clicked() {
                     remove = Some(path.clone());
                 }
             });
@@ -174,7 +174,7 @@ impl Shell {
             self.browser.custom.retain(|p| *p != path);
             self.keys.settings_changed = true;
         }
-        if ui.button("Add folder…").clicked() {
+        if ui.button(crate::i18n::tr("Add folder…")).clicked() {
             self.files.request = Some(super::FileRequest::ChooseSampleFolder);
         }
     }
@@ -183,7 +183,7 @@ impl Shell {
     fn folder_menu(&mut self, ui: &mut Ui) {
         let p = self.palette;
         let r = super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Folder, false, 22.0)
-            .on_hover_text("Choose the folder to browse");
+            .on_hover_text(crate::i18n::tr("Choose the folder to browse"));
         let mut open = None;
         let mut remove = None;
         egui::Popup::menu(&r).show(|ui| {
@@ -210,14 +210,14 @@ impl Shell {
                     open = Some(path.clone());
                 }
                 b.context_menu(|ui| {
-                    if ui.button("Remove from list").clicked() {
+                    if ui.button(crate::i18n::tr("Remove from list")).clicked() {
                         remove = Some(path.clone());
                         ui.close();
                     }
                 });
             }
             ui.separator();
-            if ui.button("Choose folder…").clicked() {
+            if ui.button(crate::i18n::tr("Choose folder…")).clicked() {
                 self.files.request = Some(super::FileRequest::ChooseSampleFolder);
             }
         });
@@ -380,9 +380,11 @@ impl Shell {
         let Some(path) = self.browser.selected.clone() else {
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Click a file to listen. Drag it onto a track to use it.")
-                    .color(p.text_muted)
-                    .size(11.0),
+                RichText::new(crate::i18n::tr(
+                    "Click a file to listen. Drag it onto a track to use it.",
+                ))
+                .color(p.text_muted)
+                .size(11.0),
             );
             return;
         };
@@ -442,7 +444,10 @@ impl Shell {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
-        if resp.on_hover_text("Click to listen").clicked() {
+        if resp
+            .on_hover_text(crate::i18n::tr("Click to listen"))
+            .clicked()
+        {
             self.preview(&path, now);
         }
     }
@@ -487,11 +492,11 @@ impl Shell {
         let p = self.palette;
         let now = ui.input(|i| i.time);
         if self.browser.backend.is_none() {
-            ui.label(RichText::new("Samples unavailable.").color(p.text_muted));
+            ui.label(RichText::new(crate::i18n::tr("Samples unavailable.")).color(p.text_muted));
             return;
         }
         let Some(dir) = self.browser.dir.clone() else {
-            ui.label(RichText::new("No sample folder.").color(p.text_muted));
+            ui.label(RichText::new(crate::i18n::tr("No sample folder.")).color(p.text_muted));
             return;
         };
         if self.browser.entries.is_none() {
@@ -514,7 +519,7 @@ impl Shell {
                     super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Up, false, 22.0)
                 })
                 .inner
-                .on_hover_text("Up one folder");
+                .on_hover_text(crate::i18n::tr("Up one folder"));
             if up.clicked() && !at_root {
                 go_to = dir.parent().map(Path::to_path_buf);
             }
@@ -522,7 +527,9 @@ impl Shell {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let on = previewing.is_some();
                 let b = super::widgets::glyph_button(ui, &p, super::widgets::Glyph::Stop, on, 22.0)
-                    .on_hover_text("Stop the preview (Esc, or click the file again)");
+                    .on_hover_text(crate::i18n::tr(
+                        "Stop the preview (Esc, or click the file again)",
+                    ));
                 if b.clicked() && on {
                     stop = true;
                 }
@@ -547,7 +554,9 @@ impl Shell {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if entries.is_empty() {
-                    ui.label(RichText::new("No audio files here.").color(p.text_muted));
+                    ui.label(
+                        RichText::new(crate::i18n::tr("No audio files here.")).color(p.text_muted),
+                    );
                 }
                 for e in &entries {
                     if e.is_dir {
@@ -585,11 +594,14 @@ impl Shell {
                         }
                     }
                     r.context_menu(|ui| {
-                        if ui.button("Add to Playlist at the start marker").clicked() {
+                        if ui
+                            .button(crate::i18n::tr("Add to Playlist at the start marker"))
+                            .clicked()
+                        {
                             to_playlist = Some(e.path.clone());
                             ui.close();
                         }
-                        if ui.button("Add to Channel Rack").clicked() {
+                        if ui.button(crate::i18n::tr("Add to Channel Rack")).clicked() {
                             add = Some(e.path.clone());
                             ui.close();
                         }

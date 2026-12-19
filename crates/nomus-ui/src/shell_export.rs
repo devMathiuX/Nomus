@@ -86,7 +86,8 @@ impl Shell {
 
     pub(super) fn export_menu_item(&mut self, ui: &mut Ui) {
         let text = format!(
-            "Export audio…    {}",
+            "{}    {}",
+            crate::i18n::tr("Export audio…"),
             self.keymap
                 .hint(ui.ctx(), super::command_palette::Action::Export)
         );

@@ -37,10 +37,16 @@ pub struct Palette {
     pub text_primary: Color32,
     /// `text.muted`: labels.
     pub text_muted: Color32,
-    /// `accent.pulse`: primary accent (lit steps, playhead, active states).
+    /// `bg.deep`: wells below the base, such as the clock capsule and waveform previews.
+    pub bg_deep: Color32,
+    /// `accent.pulse`: the one UI accent (lit steps, selected tools, active states).
     pub accent_pulse: Color32,
-    /// `accent.ion`: secondary accent (automation, selections, MIDI notes).
+    /// `accent.ion`: a lighter tone of the accent (audio clips, selections, MIDI notes).
     pub accent_ion: Color32,
+    /// `state.play`: reserved for playback: the play button and the playhead.
+    pub state_play: Color32,
+    /// `brand.pulse`: the logo's green, kept whatever the interface accent is.
+    pub brand: Color32,
     /// `state.warn`: warnings, near-clip meters.
     pub state_warn: Color32,
     /// `state.clip`: clipping, errors, record arm.
@@ -50,20 +56,24 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// "Nomus Night", the default dark theme.
+    /// "Nomus Night", the default dark theme: three cool, dark surface levels, one violet
+    /// accent, emerald only for playback and red only for recording.
     pub const NIGHT: Self = Self {
         dark: true,
-        bg_base: hex(0x0E0F13),
-        bg_surface: hex(0x171920),
-        bg_raised: hex(0x20232C),
-        line_subtle: hex(0x2C303B),
-        text_primary: hex(0xE8EAF0),
-        text_muted: hex(0x8A90A0),
-        accent_pulse: hex(0x3DFFB5),
-        accent_ion: hex(0x8B6CFF),
+        bg_base: hex(0x0C0F1B),
+        bg_surface: hex(0x121626),
+        bg_raised: hex(0x1A1F33),
+        line_subtle: hex(0x272D47),
+        text_primary: hex(0xE5E7EB),
+        text_muted: hex(0x8B93A7),
+        bg_deep: hex(0x090B12),
+        accent_pulse: hex(0x6F5CE8),
+        accent_ion: hex(0x9D8CFF),
+        state_play: hex(0x10B981),
+        brand: hex(0x3DFFB5),
         state_warn: hex(0xFFC24D),
-        state_clip: hex(0xFF4D5E),
-        on_accent: hex(0x0E0F13),
+        state_clip: hex(0xEF4444),
+        on_accent: hex(0xFFFFFF),
     };
 
     /// "Nomus Paper", the light theme derived from the same tokens.
@@ -75,8 +85,11 @@ impl Palette {
         line_subtle: hex(0xD2D6DF),
         text_primary: hex(0x14161C),
         text_muted: hex(0x585E6D),
-        accent_pulse: hex(0x007A55),
+        bg_deep: hex(0xE9EBF0),
+        accent_pulse: hex(0x5B47D6),
         accent_ion: hex(0x6A4BEF),
+        state_play: hex(0x059669),
+        brand: hex(0x007A55),
         state_warn: hex(0xB07400),
         state_clip: hex(0xD42A3F),
         on_accent: hex(0xFFFFFF),
@@ -135,9 +148,14 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
         v.panel_fill = p.bg_surface;
         v.window_fill = p.bg_surface;
         v.window_stroke = Stroke::new(1.0, p.line_subtle);
-        v.window_corner_radius = CornerRadius::same(8);
+        v.window_corner_radius = CornerRadius::same(10);
         v.menu_corner_radius = CornerRadius::same(8);
-        v.window_shadow = egui::Shadow::NONE;
+        v.window_shadow = egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.dark { 140 } else { 40 }),
+        };
         v.popup_shadow = egui::Shadow::NONE;
         v.extreme_bg_color = p.bg_base;
         v.faint_bg_color = p.bg_raised;
@@ -148,7 +166,7 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
         v.selection.stroke = Stroke::new(1.0, p.text_primary);
         v.slider_trailing_fill = true;
 
-        let radius = CornerRadius::same(4);
+        let radius = CornerRadius::same(6);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = p.bg_surface;
         w.noninteractive.weak_bg_fill = p.bg_surface;
@@ -201,8 +219,8 @@ mod tests {
     fn night_matches_brand_hex() {
         assert_eq!(
             Palette::NIGHT.accent_pulse,
-            Color32::from_rgb(0x3D, 0xFF, 0xB5)
+            Color32::from_rgb(0x6F, 0x5C, 0xE8)
         );
-        assert_eq!(Palette::NIGHT.bg_base, Color32::from_rgb(0x0E, 0x0F, 0x13));
+        assert_eq!(Palette::NIGHT.bg_base, Color32::from_rgb(0x0C, 0x0F, 0x1B));
     }
 }

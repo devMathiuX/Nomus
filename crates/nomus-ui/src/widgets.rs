@@ -199,9 +199,30 @@ pub enum Glyph {
     CountIn,
     /// A window with its bottom part filled (bottom panel).
     Dock,
+    /// Pencil: the Playlist's draw tool.
+    Pencil,
+    /// Knife: the slice tool.
+    Slice,
+    /// Crossed-out speaker: the mute tool.
+    Mute,
+    /// Dashed box: the select tool.
+    Select,
+    /// Eraser: the delete tool.
+    Erase,
+    /// A page with an arrow: follow the playhead.
+    Follow,
+    /// Question mark: help.
+    Help,
+    /// Plus.
+    Plus,
+    /// Bars of different heights: the velocity graph.
+    Graph,
+    /// A magnet: snap.
+    Magnet,
 }
 
-/// A square icon button drawing `glyph`; `active` fills it with the accent.
+/// A square icon button drawing `glyph`: no border, a subtle fill on hover; `active`
+/// tints it with the accent (green for play, red for record).
 pub fn glyph_button(
     ui: &mut Ui,
     palette: &Palette,
@@ -211,22 +232,40 @@ pub fn glyph_button(
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let painter = ui.painter();
-    let bg = if response.hovered() {
+    let tint = match glyph {
+        Glyph::Record => palette.state_clip,
+        Glyph::Play => palette.state_play,
+        _ => palette.accent_pulse,
+    };
+    let bg = if active {
+        tint.gamma_multiply(0.22)
+    } else if response.hovered() {
         palette.line_subtle
     } else {
         palette.bg_raised
     };
-    painter.rect_filled(rect, CornerRadius::same(4), bg);
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
     let fg = match (glyph, active) {
-        (Glyph::Record, true) => palette.state_clip,
-        (_, true) => palette.accent_pulse,
+        (Glyph::Record | Glyph::Play, true) => tint,
+        (_, true) => palette.accent_ion,
         _ => palette.text_primary,
     };
     paint_glyph(painter, glyph, rect.shrink(size * 0.3), fg);
     response
 }
 
+/// A thin vertical divider between toolbar groups.
+pub fn divider(ui: &mut Ui, palette: &Palette, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
+    let x = rect.center().x;
+    ui.painter().line_segment(
+        [pos2(x, rect.top()), pos2(x, rect.bottom())],
+        Stroke::new(1.0, palette.line_subtle),
+    );
+}
+
 /// Draws `glyph` inside `inner` in `fg`.
+#[allow(clippy::too_many_lines)] // one arm per glyph
 fn paint_glyph(painter: &egui::Painter, glyph: Glyph, inner: Rect, fg: Color32) {
     match glyph {
         Glyph::Play => {
@@ -318,6 +357,166 @@ fn paint_glyph(painter: &egui::Painter, glyph: Glyph, inner: Rect, fg: Color32) 
                 inner.right_bottom(),
             );
             painter.rect_filled(bottom, CornerRadius::same(1), fg);
+        }
+        Glyph::Pencil => {
+            let s = Stroke::new(1.8, fg);
+            let (a, b) = (inner.right_top(), inner.left_bottom() + vec2(2.5, -2.5));
+            painter.line_segment([a, b], Stroke::new(3.2, fg));
+            painter.add(Shape::convex_polygon(
+                vec![
+                    b + vec2(-1.2, -1.2),
+                    b + vec2(1.2, 1.2),
+                    inner.left_bottom(),
+                ],
+                fg,
+                s,
+            ));
+        }
+        Glyph::Slice => {
+            let s = Stroke::new(1.6, fg);
+            let c = inner.center();
+            let w = inner.width();
+            // A blade over a dashed cut line.
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(inner.left(), inner.top() + w * 0.1),
+                    pos2(inner.right(), inner.top() + w * 0.1),
+                    pos2(inner.right() - w * 0.15, c.y),
+                    pos2(inner.left() + w * 0.25, c.y),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+            for k in 0..3 {
+                let y = c.y + w * (0.12 + 0.16 * k as f32);
+                painter.line_segment([pos2(c.x, y), pos2(c.x, y + w * 0.08)], s);
+            }
+        }
+        Glyph::Mute => {
+            let s = Stroke::new(1.6, fg);
+            let w = inner.width();
+            let cy = inner.center().y;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(inner.left(), cy - w * 0.15),
+                    pos2(inner.left() + w * 0.2, cy - w * 0.15),
+                    pos2(inner.left() + w * 0.5, cy - w * 0.45),
+                    pos2(inner.left() + w * 0.5, cy + w * 0.45),
+                    pos2(inner.left() + w * 0.2, cy + w * 0.15),
+                    pos2(inner.left(), cy + w * 0.15),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+            let x = inner.left() + w * 0.65;
+            painter.line_segment(
+                [pos2(x, cy - w * 0.2), pos2(inner.right(), cy + w * 0.2)],
+                s,
+            );
+            painter.line_segment(
+                [pos2(x, cy + w * 0.2), pos2(inner.right(), cy - w * 0.2)],
+                s,
+            );
+        }
+        Glyph::Select => {
+            let s = Stroke::new(1.4, fg);
+            let r = inner;
+            let dash = |a: Pos2, b: Pos2| {
+                let n = 3;
+                for k in 0..n {
+                    let t0 = k as f32 / n as f32;
+                    let t1 = t0 + 0.6 / n as f32;
+                    painter.line_segment([a.lerp(b, t0), a.lerp(b, t1)], s);
+                }
+            };
+            dash(r.left_top(), r.right_top());
+            dash(r.right_top(), r.right_bottom());
+            dash(r.right_bottom(), r.left_bottom());
+            dash(r.left_bottom(), r.left_top());
+        }
+        Glyph::Erase => {
+            let w = inner.width();
+            let c = inner.center();
+            let d = vec2(w * 0.32, -w * 0.32);
+            let n = vec2(w * 0.2, w * 0.2);
+            painter.add(Shape::convex_polygon(
+                vec![c - d - n, c + d - n, c + d + n, c - d + n],
+                Color32::TRANSPARENT,
+                Stroke::new(1.5, fg),
+            ));
+            // The rubber end, filled.
+            painter.add(Shape::convex_polygon(
+                vec![c - d - n, c - n, c + n, c - d + n],
+                fg,
+                Stroke::NONE,
+            ));
+            painter.line_segment(
+                [inner.left_bottom(), inner.right_bottom()],
+                Stroke::new(1.2, fg),
+            );
+        }
+        Glyph::Follow => {
+            let s = Stroke::new(1.6, fg);
+            let w = inner.width();
+            let x = inner.left() + w * 0.25;
+            painter.line_segment([pos2(x, inner.top()), pos2(x, inner.bottom())], s);
+            let cy = inner.center().y;
+            painter.line_segment([pos2(x + w * 0.15, cy), pos2(inner.right(), cy)], s);
+            painter.line_segment(
+                [
+                    pos2(inner.right(), cy),
+                    pos2(inner.right() - w * 0.25, cy - w * 0.25),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    pos2(inner.right(), cy),
+                    pos2(inner.right() - w * 0.25, cy + w * 0.25),
+                ],
+                s,
+            );
+        }
+        Glyph::Help => {
+            painter.text(
+                inner.center(),
+                egui::Align2::CENTER_CENTER,
+                "?",
+                egui::FontId::proportional(inner.height() * 1.5),
+                fg,
+            );
+        }
+        Glyph::Plus => {
+            let s = Stroke::new(1.8, fg);
+            painter.line_segment([inner.center_top(), inner.center_bottom()], s);
+            painter.line_segment([inner.left_center(), inner.right_center()], s);
+        }
+        Glyph::Graph => {
+            let w = inner.width() / 4.0;
+            for (k, h) in [0.5f32, 0.9, 0.35, 0.7].into_iter().enumerate() {
+                let x = inner.left() + w * k as f32;
+                let r = Rect::from_min_max(
+                    pos2(x + 1.0, inner.bottom() - inner.height() * h),
+                    pos2(x + w - 1.0, inner.bottom()),
+                );
+                painter.rect_filled(r, CornerRadius::same(1), fg);
+            }
+        }
+        Glyph::Magnet => {
+            let s = Stroke::new(2.2, fg);
+            let c = inner.center();
+            let r = inner.width() * 0.4;
+            painter.add(Shape::Path(egui::epaint::PathShape::line(
+                (0..=12)
+                    .map(|k| {
+                        let a = std::f32::consts::PI * k as f32 / 12.0;
+                        pos2(c.x - r * a.cos(), c.y + r * a.sin())
+                    })
+                    .collect(),
+                s,
+            )));
+            painter.line_segment([pos2(c.x - r, c.y), pos2(c.x - r, inner.top())], s);
+            painter.line_segment([pos2(c.x + r, c.y), pos2(c.x + r, inner.top())], s);
         }
     }
 }

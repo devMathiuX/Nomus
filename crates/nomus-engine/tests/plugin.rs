@@ -625,6 +625,7 @@ fn gain_automation_project() -> (ChannelId, RenderPlan) {
             start: 0,
             length: 8,
             source: ClipSource::Pattern(pat),
+            ..Default::default()
         },
         Clip {
             track: 1,
@@ -641,6 +642,7 @@ fn gain_automation_project() -> (ChannelId, RenderPlan) {
                     point(4 * TICKS_PER_STEP, 0),
                 ],
             },
+            ..Default::default()
         },
     ];
     (id, RenderPlan::compile_song(&p, &|_| None))

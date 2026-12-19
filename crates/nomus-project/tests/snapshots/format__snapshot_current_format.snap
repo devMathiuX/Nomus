@@ -48,7 +48,7 @@ expression: to_string(&demo()).unwrap()
       (
         id: (0),
         name: "Pattern 1",
-        color: (61, 255, 181),
+        color: (124, 106, 247),
         length: 16,
         rows: [
           (

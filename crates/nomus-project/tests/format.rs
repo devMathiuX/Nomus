@@ -43,6 +43,7 @@ fn demo() -> Project {
             start: 0,
             length: 32,
             source: nomus_core::ClipSource::Pattern(pat),
+            ..Default::default()
         }]),
     )
     .unwrap();
@@ -225,6 +226,7 @@ fn plugin_parameter_automation_round_trips() {
                 value: 500,
             }],
         },
+        ..Default::default()
     };
     p.playlist.clips = vec![
         clip(PluginOwner::Slot { track: 3, slot: 1 }),
@@ -255,6 +257,7 @@ fn automation_clips_round_trip_and_are_cleaned_on_load() {
                 .map(|(tick, value)| AutomationPoint { tick, value })
                 .collect(),
         },
+        ..Default::default()
     };
     p.playlist.clips = vec![
         auto(

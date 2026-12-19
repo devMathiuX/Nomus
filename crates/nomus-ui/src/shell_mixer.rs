@@ -195,7 +195,7 @@ impl Shell {
     pub(super) fn mixer(&mut self, ui: &mut Ui) {
         self.input_picker(ui);
         ui.add_space(6.0);
-        egui::ScrollArea::horizontal()
+        egui::ScrollArea::both()
             .id_salt("mixer")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -289,7 +289,7 @@ impl Shell {
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
                         if widgets::led(ui, track.mute, p.state_warn, &p, 16.0)
-                            .on_hover_text("Mute")
+                            .on_hover_text(crate::i18n::tr("Mute"))
                             .clicked()
                         {
                             let mut t = Box::new(track.clone());
@@ -302,7 +302,7 @@ impl Shell {
                         ui.label(RichText::new("M").size(9.0).color(p.text_muted));
                         if index > 0 {
                             if widgets::led(ui, track.solo, p.accent_pulse, &p, 16.0)
-                                .on_hover_text("Solo")
+                                .on_hover_text(crate::i18n::tr("Solo"))
                                 .clicked()
                             {
                                 let mut t = Box::new(track.clone());
@@ -346,15 +346,18 @@ impl Shell {
                             if plugins_available {
                                 ui.menu_button("Plugins", |ui| match &effect_plugins {
                                     None => {
-                                        if ui.button("Scan for plugins").clicked() {
+                                        if ui.button(crate::i18n::tr("Scan for plugins")).clicked()
+                                        {
                                             scan = true;
                                             ui.close();
                                         }
                                     }
                                     Some(list) if list.is_empty() => {
                                         ui.label(
-                                            RichText::new("No effect plugins found.")
-                                                .color(p.text_muted),
+                                            RichText::new(crate::i18n::tr(
+                                                "No effect plugins found.",
+                                            ))
+                                            .color(p.text_muted),
                                         );
                                     }
                                     Some(list) => {
@@ -520,7 +523,7 @@ fn send_controls(ui: &mut Ui, p: &Palette, index: u8, track: &MixerTrack) -> Tra
                 change = TrackChange::from_knob(e, track, |t, v| t.sends[k].level = v);
             }
             r.context_menu(|ui| {
-                if ui.button("Remove send").clicked() {
+                if ui.button(crate::i18n::tr("Remove send")).clicked() {
                     change = TrackChange::commit(track, |t| {
                         t.sends.remove(k);
                     });
@@ -550,7 +553,9 @@ fn send_controls(ui: &mut Ui, p: &Palette, index: u8, track: &MixerTrack) -> Tra
             }
         })
         .response
-        .on_hover_text("Send this insert to a bus (a higher-numbered insert)");
+        .on_hover_text(crate::i18n::tr(
+            "Send this insert to a bus (a higher-numbered insert)",
+        ));
     }
     change
 }

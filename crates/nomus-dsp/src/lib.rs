@@ -14,7 +14,7 @@ pub use click::Click;
 pub use drum::{DrumKind, DrumVoice};
 pub use fx::{EffectParams, EffectUnit, MAX_DELAY_SECONDS};
 pub use rng::Noise;
-pub use sampler::{SampleData, SamplerVoice};
+pub use sampler::{ClipEnvelope, SampleData, SamplerVoice};
 pub use synth::{OscSettings, POLYPHONY, Synth, SynthSettings, Wave};
 
 /// Converts a MIDI note number to a frequency in Hz (A4 = 69 = 440 Hz).
