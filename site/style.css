@@ -1,5 +1,5 @@
 /* Nomus download page. Colours follow the "Nomus Night" palette (crates/nomus-ui/src/theme.rs):
-   one violet accent, green only for play, the mint brand colour only in the logo. */
+   one violet accent, green for play and download, the mint brand colour only in the logo. */
 @font-face {
   font-family: "Space Grotesk";
   src: url("brand/fonts/SpaceGrotesk-Regular.ttf") format("truetype");
@@ -128,11 +128,11 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
 .button.primary {
   padding: 16px 30px;
   font-size: 19px;
-  background: var(--pulse);
-  border-color: var(--pulse);
-  color: var(--on-accent);
+  background: var(--play);
+  border-color: var(--play);
+  color: var(--bg);
 }
-.button.primary:hover { background: #8273f0; }
+.button.primary:hover { background: #34d399; border-color: #34d399; }
 .button.ghost { background: transparent; }
 
 .shot { margin: 24px 0 80px; }
@@ -178,12 +178,15 @@ main { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
 .platform h3 { margin: 0 0 6px; font-size: 21px; }
 .platform p { margin: 0 0 18px; font-size: 15px; min-height: 3em; }
 .platform .button { margin-right: 8px; }
-.platform.current { border-color: var(--pulse); }
+/* Download buttons are green, like Play in the app. */
+.platform .button:not(.ghost) { background: var(--play); border-color: var(--play); color: var(--bg); }
+.platform .button:not(.ghost):hover { background: #34d399; border-color: #34d399; }
+.platform.current { border-color: var(--play); }
 .platform.current h3::after {
   content: attr(data-current-label);
   margin-left: 10px;
   font: 12px "JetBrains Mono", monospace;
-  color: var(--ion);
+  color: var(--play);
   vertical-align: middle;
 }
 

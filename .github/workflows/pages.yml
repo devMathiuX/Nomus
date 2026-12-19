@@ -29,7 +29,7 @@ jobs:
           cp -r site/. _site/
           cp assets/brand/*.svg _site/brand/
           cp assets/brand/fonts/*.ttf assets/brand/fonts/OFL-*.txt _site/brand/fonts/
-          cp docs/images/screenshot.png _site/brand/screenshot.png
+          cp docs/images/screenshot.png _site/brand/screenshot.png  # old URL, kept for links
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
