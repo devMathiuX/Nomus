@@ -251,7 +251,9 @@ impl Shell {
         self.stop_preview();
         self.song_mode = true;
         self.record.armed = true;
-        let start = self.playlist.marker;
+        // Takes start on a step (clips sit on the step grid).
+        let start = self.playlist.marker.floor() as u32;
+        self.playlist.marker = f64::from(start);
         self.playlist.play_from = start;
         let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
         self.record.take_track = self.take_track_for(start, start + bar);
@@ -375,24 +377,19 @@ impl Shell {
             .inner_margin(egui::vec2(8.0, 4.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let (text, fill) = if recording {
-                        ("Stop", p.state_clip)
+                    let glyph = if recording {
+                        super::widgets::Glyph::Stop
                     } else {
-                        ("Record", p.state_clip.gamma_multiply(0.75))
+                        super::widgets::Glyph::Record
                     };
-                    let b = egui::Button::new(
-                        egui::RichText::new(text)
-                            .strong()
-                            .color(egui::Color32::WHITE),
-                    )
-                    .fill(fill)
-                    .min_size(egui::vec2(84.0, 24.0));
                     let tip = if recording {
                         "Stop recording (Space). The take stays on the track."
                     } else {
-                        "Record the input from the start marker onto the chosen track"
+                        "Record the input from the marker onto the chosen track"
                     };
-                    if ui.add(b).on_hover_text(tip).clicked() {
+                    let b =
+                        super::widgets::glyph_button(ui, &p, glyph, true, 30.0).on_hover_text(tip);
+                    if b.clicked() {
                         let now = self.frame_time;
                         if recording || self.transport.playing {
                             self.toggle_play(now);
@@ -401,14 +398,13 @@ impl Shell {
                             self.begin_audio_take();
                         }
                     }
-                    let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
-                    let m = self.playlist.marker;
+                    let secs = self.steps_to_seconds(self.playlist.marker);
                     ui.label(
-                        egui::RichText::new(format!("from {}.{}", m / bar + 1, (m % bar) / 4 + 1))
+                        egui::RichText::new(format!("from {}", super::format_time(secs)))
                             .monospace()
                             .color(p.text_primary),
                     )
-                    .on_hover_text("Start marker (bar.beat). Click the ruler to move it.");
+                    .on_hover_text("Where recording starts. Click or drag the ruler to move it.");
                     let track = self.playlist.record_track.map_or_else(
                         || "first free track".to_owned(),
                         |t| format!("Track {}", t + 1),
@@ -416,14 +412,26 @@ impl Shell {
                     ui.label(egui::RichText::new(format!("onto {track}")).color(p.text_muted))
                         .on_hover_text("Click a track name on the left to choose it");
                     ui.separator();
-                    ui.checkbox(&mut self.playlist.count_in, "Count-in")
-                        .on_hover_text("One bar of clicks before recording starts");
-                    let mut metro = self.metronome;
-                    if ui
-                        .checkbox(&mut metro, "Metronome")
-                        .on_hover_text("Clicks on every beat while playing and recording")
-                        .changed()
-                    {
+                    let count = super::widgets::glyph_button(
+                        ui,
+                        &p,
+                        super::widgets::Glyph::CountIn,
+                        self.playlist.count_in,
+                        26.0,
+                    )
+                    .on_hover_text("Count-in: one bar of clicks before recording starts");
+                    if count.clicked() {
+                        self.playlist.count_in = !self.playlist.count_in;
+                    }
+                    let metro = super::widgets::glyph_button(
+                        ui,
+                        &p,
+                        super::widgets::Glyph::Metronome,
+                        self.metronome,
+                        26.0,
+                    )
+                    .on_hover_text("Metronome: a click on every beat");
+                    if metro.clicked() {
                         self.toggle_metronome();
                     }
                     ui.separator();
@@ -664,7 +672,7 @@ mod tests {
             length: 16,
             source: ClipSource::Pattern(pattern),
         }]));
-        shell.playlist.marker = 16;
+        shell.playlist.marker = 16.0;
         shell.playlist.record_track = Some(2);
         shell.toggle_play(0.0);
         assert_eq!(shell.take_record_request(), Some(RecordRequest::Start));
@@ -693,7 +701,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
         shell.song_mode = true;
-        shell.set_marker(32);
+        shell.set_marker(32.0);
         shell.toggle_play(0.0);
         let (from, to) = shell.song_range();
         assert_eq!(from, 32);

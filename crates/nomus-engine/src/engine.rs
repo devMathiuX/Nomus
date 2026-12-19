@@ -44,6 +44,10 @@ pub enum EngineCommand {
     /// Steps of metronome-only count-in played before the next [`EngineCommand::Play`]
     /// starts the plan (`0` = none). Applies to that one start only.
     CountIn(u32),
+    /// Like [`EngineCommand::Play`], starting `steps` into the plan (a fraction of its
+    /// first step, for a song position between two steps). Audio clips already under
+    /// way start from the matching point of their file.
+    PlayFrom(f64),
     /// Send live MIDI input to this plan channel (`None` = nowhere). Held notes on the
     /// previous target are released.
     SetMidiTarget(Option<usize>),
@@ -165,6 +169,8 @@ struct Trigger {
     key: u8,
     velocity: f32,
     gate: u32,
+    /// Extra frames into an audio clip's file (playback started inside the clip).
+    offset: u32,
 }
 
 /// The installed plugin voice of plan channel `channel`, if it has one.
@@ -318,6 +324,9 @@ pub struct Engine {
     /// Count-in of the running start: (length, steps played so far). The plan waits
     /// until it is over; only the metronome sounds.
     count_in: Option<(f64, f64)>,
+    /// Start audio clips already under way when the plan begins (after a
+    /// [`EngineCommand::PlayFrom`]).
+    catch_up: bool,
     commands: Consumer<EngineCommand>,
     events: Producer<EngineEvent>,
     garbage: Producer<Garbage>,
@@ -496,6 +505,7 @@ impl Engine {
             stop_at_step: None,
             pending_count_in: 0,
             count_in: None,
+            catch_up: false,
             commands: cmd_rx,
             events: ev_tx,
             garbage: gb_tx,
@@ -652,22 +662,53 @@ impl Engine {
         self.playing
     }
 
+    /// Starts the transport `at` steps into the plan.
+    fn start(&mut self, at: f64) {
+        let at = at.max(0.0);
+        self.playing = true;
+        self.position = at;
+        self.next_step = at.ceil() as u64;
+        self.next_trigger = self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
+        self.next_tick = (at * f64::from(TICKS_PER_STEP)).ceil() as u64;
+        self.seek_notes();
+        self.catch_up = at > 0.0;
+        let count = std::mem::take(&mut self.pending_count_in);
+        self.count_in = (count > 0).then_some((f64::from(count), 0.0));
+    }
+
+    /// Starts the audio clips that began before the start position, from the matching
+    /// point of their file, on `frame`.
+    fn catch_up_clips(&mut self, frame: u32) {
+        let samples_per_tick = self.samples_per_step as f64 / f64::from(TICKS_PER_STEP);
+        let now = self.position * f64::from(TICKS_PER_STEP);
+        for (c, ch) in self.plan.channels.iter().enumerate() {
+            if ch.clip_offset.is_none() {
+                continue;
+            }
+            for n in &ch.notes {
+                let (start, end) = (f64::from(n.start), f64::from(n.start + n.length));
+                if start < now && end > now && self.triggers.len() < self.triggers.capacity() {
+                    self.triggers.push(Trigger {
+                        frame,
+                        channel: c as u16,
+                        key: n.key,
+                        velocity: n.velocity,
+                        gate: ((end - now) * samples_per_tick) as u32,
+                        offset: ((now - start) * samples_per_tick) as u32,
+                    });
+                }
+            }
+        }
+    }
+
     fn handle_commands(&mut self) {
         // Only take a plan when there is room to send the old one back: dropping it
         // here would free memory on the audio thread.
         while !self.garbage.is_full() {
             let Ok(cmd) = self.commands.pop() else { break };
             match cmd {
-                EngineCommand::Play => {
-                    self.playing = true;
-                    self.position = 0.0;
-                    self.next_step = 0;
-                    self.next_trigger = 0.0;
-                    self.next_tick = 0;
-                    self.note_cursor.fill(0);
-                    let count = std::mem::take(&mut self.pending_count_in);
-                    self.count_in = (count > 0).then_some((f64::from(count), 0.0));
-                }
+                EngineCommand::Play => self.start(0.0),
+                EngineCommand::PlayFrom(at) => self.start(at),
                 EngineCommand::CountIn(steps) => self.pending_count_in = steps,
                 EngineCommand::Stop => {
                     self.playing = false;
@@ -771,6 +812,7 @@ impl Engine {
                     key: u8::from(accent),
                     velocity: 1.0,
                     gate: 0,
+                    offset: 0,
                 });
             }
         }
@@ -788,6 +830,7 @@ impl Engine {
                         key: STEP_KEY,
                         velocity: vel,
                         gate,
+                        offset: 0,
                     },
                 );
             }
@@ -838,6 +881,7 @@ impl Engine {
                             key: n.key,
                             velocity: n.velocity,
                             gate: gate.max(1),
+                            offset: 0,
                         },
                     );
                 }
@@ -938,12 +982,16 @@ impl Engine {
                             key: u8::from(accent),
                             velocity: 1.0,
                             gate: 0,
+                            offset: 0,
                         });
                     }
                 }
                 let at = at + steps_per_sample;
                 self.count_in = (at < len).then_some((len, at));
                 continue;
+            }
+            if std::mem::take(&mut self.catch_up) {
+                self.catch_up_clips(frame);
             }
             while self.playing && self.position >= self.next_trigger {
                 if self.stop_at_step.is_some_and(|stop| self.next_step >= stop) {
@@ -1009,7 +1057,7 @@ impl Engine {
                         .and_then(|c| c.clip_offset);
                     match (clip, &mut *v) {
                         (Some(offset), Voice::Sampler(s)) => {
-                            s.trigger_clip(t.velocity, offset as usize, t.gate);
+                            s.trigger_clip(t.velocity, offset as usize + t.offset as usize, t.gate);
                         }
                         _ => v.trigger(t.key, t.velocity, t.gate),
                     }

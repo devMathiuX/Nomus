@@ -312,9 +312,10 @@ impl Shell {
     pub fn take_settings_change(&mut self) -> Option<String> {
         std::mem::take(&mut self.keys.settings_changed).then(|| {
             format!(
-                "theme = {}\nreduce_motion = {}\n",
+                "theme = {}\nreduce_motion = {}\n{}",
                 if self.palette.dark { "dark" } else { "light" },
-                self.reduce_motion
+                self.reduce_motion,
+                self.browser_settings()
             )
         })
     }
@@ -334,6 +335,7 @@ impl Shell {
             _ => ctx.system_theme() == Some(egui::Theme::Light),
         };
         self.reduce_motion = value("reduce_motion").as_deref() == Some("true");
+        self.load_browser_settings(text.unwrap_or_default());
         if light == self.palette.dark {
             self.set_light_theme(ctx, light);
         }

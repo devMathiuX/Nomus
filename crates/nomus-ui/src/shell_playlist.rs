@@ -10,23 +10,41 @@ use nomus_core::{Clip, ClipSource, Command, PLAYLIST_TRACKS};
 use nomus_engine::RenderPlan;
 
 use super::Shell;
+use super::view::{ViewNav, ZoomRange};
 
 /// Track row height.
 const TRACK_H: f32 = 46.0;
 /// Track header width.
 const HEADER_W: f32 = 64.0;
 /// Ruler height.
-const RULER_H: f32 = 22.0;
+const RULER_H: f32 = 34.0;
 /// Resize grab zone at a clip's right edge.
 const EDGE: f32 = 6.0;
 /// Empty bars shown after the song end, for room to drop clips.
 const SPARE_BARS: u32 = 16;
+/// Mouse and keyboard controls of the Playlist, as in FL Studio.
+const MOUSE_HELP: &str = "Left click: place the selected pattern · drag a clip to move it, its right edge to resize\n\
+Right click: delete a clip · right-drag: delete every clip you pass over\n\
+Ctrl + mouse wheel: zoom at the cursor · Page Up / Page Down: zoom\n\
+Middle button drag: move the view · wheel: scroll tracks · Shift + wheel: scroll time\n\
+Ruler: click or drag to set where playback and recording start · Ctrl + drag: loop region\n\
+Alt: ignore the snap while placing or moving\n\
+Home: back to the start · Shift+0: centre on the song position · Shift+4: show the whole song\n\
+Drag audio files from the browser or your file manager onto a track";
+/// Horizontal zoom limits, in points per step.
+const ZOOM: ZoomRange = ZoomRange {
+    min: 1.5,
+    max: 48.0,
+    origin: HEADER_W,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragKind {
     Move,
     Resize,
     Loop,
+    /// The song position marker, dragged along the ruler.
+    Marker,
 }
 
 #[derive(Debug, Clone)]
@@ -44,14 +62,19 @@ pub(super) struct PlaylistState {
     /// Snap in steps (a bar by default; 0 = use the bar length).
     snap_beats: bool,
     drag: Option<Drag>,
-    /// Song position marker: where playback and recording start (click the ruler).
-    pub marker: u32,
+    /// Song position marker in steps (fractional: it moves freely). Playback starts
+    /// here; recording starts at the step it is in. Click or drag the ruler.
+    pub marker: f64,
     /// Step the running (or next) song playback started from.
     pub play_from: u32,
     /// Track new recordings go to (`None` = the first free one). Click a track name.
     pub record_track: Option<u16>,
     /// Play one bar of clicks before recording starts.
     pub count_in: bool,
+    /// Zoom and pan state (Ctrl+wheel, middle-drag).
+    nav: ViewNav,
+    /// Clips as they were when a right-button erase drag began.
+    erase: Option<Vec<Clip>>,
 }
 
 impl Default for PlaylistState {
@@ -59,8 +82,10 @@ impl Default for PlaylistState {
         Self {
             step_w: 8.0,
             snap_beats: false,
+            nav: ViewNav::default(),
+            erase: None,
             drag: None,
-            marker: 0,
+            marker: 0.0,
             play_from: 0,
             record_track: None,
             count_in: true,
@@ -127,7 +152,7 @@ impl Shell {
     /// Song step the transport is at (the marker when stopped; `None` during a count-in).
     pub(super) fn song_step(&self, beat: f64) -> Option<f64> {
         if !(self.transport.playing && self.song_mode) {
-            return Some(f64::from(self.playlist.marker));
+            return Some(self.playlist.marker);
         }
         let steps = beat * 4.0;
         if steps < 0.0 {
@@ -139,17 +164,22 @@ impl Shell {
     }
 
     /// Moves the song position marker; restarts playback there if the song is playing.
-    pub(super) fn set_marker(&mut self, step: u32) {
-        self.playlist.marker = step;
+    pub(super) fn set_marker(&mut self, step: f64) {
+        self.playlist.marker = step.max(0.0);
         if self.is_recording_audio() {
             return;
         }
-        self.playlist.play_from = step;
+        self.playlist.play_from = self.playlist.marker.floor() as u32;
         self.plan_dirty = true;
         if self.transport.playing && self.song_mode {
             let now = self.frame_time;
             self.start_transport(now, 0);
         }
+    }
+
+    /// Seconds from the song start to `steps`, at the project tempo.
+    pub(super) fn steps_to_seconds(&self, steps: f64) -> f64 {
+        steps * 15.0 / f64::from(self.project.bpm.max(1.0))
     }
 
     /// Playlist zoom: points per step.
@@ -231,7 +261,7 @@ impl Shell {
             }
             return;
         }
-        let (first_track, start) = at.unwrap_or((0, self.playlist.marker));
+        let (first_track, start) = at.unwrap_or((0, self.playlist.marker.round() as u32));
         let steps_per_second = f64::from(self.project.bpm) / 60.0 * 4.0;
         let mut out = self.project.playlist.clips.clone();
         let mut failed = 0;
@@ -276,6 +306,46 @@ impl Shell {
         }
     }
 
+    /// FL Studio's right button: a click deletes the clip under the cursor and a drag
+    /// deletes every clip it passes over, as one undo step.
+    fn erase_clips(&mut self, ui: &Ui, pointer: Option<Pos2>, viewport: Rect, visible: &[bool]) {
+        let (pressed, down) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Secondary),
+                i.pointer.secondary_down(),
+            )
+        });
+        let in_tracks =
+            |q: Pos2| q.y >= viewport.min.y + RULER_H && q.x >= viewport.min.x + HEADER_W;
+        if pressed && pointer.is_some_and(in_tracks) {
+            self.playlist.erase = Some(self.project.playlist.clips.clone());
+        }
+        if self.playlist.erase.is_none() {
+            return;
+        }
+        if down {
+            if let Some(q) = pointer.filter(|q| in_tracks(*q)) {
+                let clips = self.project.playlist.clips.clone();
+                let visible: Vec<bool> = if visible.len() == clips.len() {
+                    visible.to_vec()
+                } else {
+                    vec![true; clips.len()]
+                };
+                if let Some((i, _)) = hit(&clips, &visible, self.playlist.step_w, q) {
+                    let mut out = clips;
+                    out.remove(i);
+                    self.preview_clips(out);
+                }
+            }
+        } else if let Some(original) = self.playlist.erase.take() {
+            let erased = self.project.playlist.clips.clone();
+            if erased != original {
+                self.preview_clips(original);
+                self.edit(Command::SetClips(erased));
+            }
+        }
+    }
+
     fn preview_clips(&mut self, clips: Vec<Clip>) {
         let _ = Command::SetClips(clips).apply(&mut self.project);
         self.plan_dirty = true;
@@ -307,36 +377,88 @@ impl Shell {
             ui.selectable_value(&mut self.playlist.snap_beats, true, "Beat");
             ui.add_space(12.0);
             ui.label(RichText::new("ZOOM").size(11.0).color(p.text_muted));
-            ui.add(egui::Slider::new(&mut self.playlist.step_w, 3.0..=24.0).show_value(false));
+            ui.add(
+                egui::Slider::new(&mut self.playlist.step_w, ZOOM.min..=ZOOM.max)
+                    .logarithmic(true)
+                    .show_value(false),
+            )
+            .on_hover_text("Ctrl + mouse wheel zooms at the cursor. PgUp/PgDn also zoom.");
             ui.add_space(12.0);
             ui.label(
                 RichText::new(format!("{} bars", song_len / bar))
                     .color(p.text_muted)
                     .monospace(),
             );
-            ui.label(
-                RichText::new(
-                    "Drag files from the browser onto a track. Click the ruler to set the start.",
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Ctrl+wheel zoom · middle-drag pans · right-drag erases")
+                        .color(p.text_muted)
+                        .size(11.0),
                 )
-                .color(p.text_muted)
-                .size(11.0),
-            );
+                .truncate(),
+            )
+            .on_hover_text(MOUSE_HELP);
         });
         ui.add_space(4.0);
         self.record_bar(ui, beat);
         ui.add_space(6.0);
-        let total_steps = song_len + SPARE_BARS * bar;
+        let jump = self.playlist_navigation(ui, beat, song_len.max(bar));
+        // At least enough bars to fill the view, however far out it is zoomed.
+        let fill = (ui.available_width() / self.playlist.step_w).ceil() as u32;
+        let total_steps = (song_len + SPARE_BARS * bar).max(fill.div_ceil(bar) * bar);
         let step_w = self.playlist.step_w;
         let content = vec2(
             HEADER_W + total_steps as f32 * step_w,
             RULER_H + f32::from(PLAYLIST_TRACKS) * TRACK_H,
         );
-        egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::both()
             .id_salt("playlist")
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
-                self.playlist_canvas(ui, viewport, content, &clips, &visible, beat);
-            });
+            .auto_shrink([false, false]);
+        if let Some(offset) = jump {
+            area = area.scroll_offset(offset);
+        }
+        let out = area.show_viewport(ui, |ui, viewport| {
+            self.playlist_canvas(ui, viewport, content, &clips, &visible, beat);
+        });
+        self.playlist.nav.remember(out.state.clamped_offset());
+    }
+
+    /// FL Studio navigation: Ctrl+wheel and Page Up / Page Down zoom, middle-drag pans, Home moves
+    /// the song position to the start, Shift+0 centres on it and Shift+4 fits the song.
+    /// Returns the scroll offset to jump to.
+    fn playlist_navigation(&mut self, ui: &Ui, beat: f64, song_len: u32) -> Option<egui::Vec2> {
+        let view = ui.available_rect_before_wrap();
+        let mut jump = self
+            .playlist
+            .nav
+            .input(ui, view, &mut self.playlist.step_w, ZOOM);
+        let keyboard_free = ui.memory(|m| m.focused().is_none());
+        let (home, centre, fit) = ui.input(|i| {
+            let shift = i.modifiers.shift_only();
+            (
+                keyboard_free && i.modifiers.is_none() && i.key_pressed(Key::Home),
+                keyboard_free && shift && i.key_pressed(Key::Num0),
+                keyboard_free && shift && i.key_pressed(Key::Num4),
+            )
+        });
+        if home {
+            self.set_marker(0.0);
+        }
+        let y = jump.unwrap_or(self.playlist.nav.offset()).y;
+        if fit {
+            self.playlist.step_w = ViewNav::fit(view.width(), song_len as f32, ZOOM);
+            jump = Some(egui::vec2(0.0, y));
+        }
+        if centre || home {
+            let at = if self.transport.playing && self.song_mode {
+                self.song_step(beat).unwrap_or(self.playlist.marker)
+            } else {
+                self.playlist.marker
+            };
+            let x = HEADER_W + at as f32 * self.playlist.step_w - view.width() / 2.0;
+            jump = Some(egui::vec2(x.max(0.0), y));
+        }
+        jump
     }
 
     #[allow(clippy::too_many_lines)] // one painter pass: ruler, tracks, clips, gestures
@@ -360,7 +482,12 @@ impl Shell {
         let (resp, painter) = ui.allocate_painter(content, Sense::click_and_drag());
         let o = resp.rect.min.to_vec2();
         let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
-        let snap = self.snap_steps();
+        // Holding Alt bypasses the snap, as in FL Studio.
+        let snap = if ui.input(|i| i.modifiers.alt) {
+            1
+        } else {
+            self.snap_steps()
+        };
         let step_at = |x: f32| ((x - HEADER_W) / step_w).max(0.0) as u32;
         let snapped = |x: f32| (step_at(x) + snap / 2) / snap * snap;
         let floor_snapped = |x: f32| step_at(x) / snap * snap;
@@ -476,15 +603,44 @@ impl Shell {
                 egui::StrokeKind::Inside,
             );
         }
+        // Zoomed far out, label every 2nd, 4th, ... bar so the numbers never overlap.
+        let label_every = label_stride(bar as f32 * step_w);
         for b in first_bar..=last_bar {
             let x = HEADER_W + (b * bar) as f32 * step_w;
+            if b % label_every != 0 {
+                continue;
+            }
             painter.text(
-                pos2(x + 8.0, viewport.min.y + RULER_H / 2.0) + o,
+                pos2(x + 8.0, viewport.min.y + 9.0) + o,
                 Align2::LEFT_CENTER,
                 format!("{}", b + 1),
-                FontId::monospace(10.0),
+                FontId::monospace(11.0),
+                p.text_primary,
+            );
+            // The time under each bar number, so positions read in seconds too.
+            painter.text(
+                pos2(x + 8.0, viewport.min.y + 24.0) + o,
+                Align2::LEFT_CENTER,
+                super::format_time(self.steps_to_seconds(f64::from(b * bar)))
+                    .trim_end_matches(".00")
+                    .to_owned(),
+                FontId::monospace(9.0),
                 p.text_muted,
             );
+            // Beat ticks, while there is room for them.
+            if label_every > 1 || bar as f32 * step_w < 24.0 {
+                continue;
+            }
+            for k in 1..bar / 4 {
+                let tx = x + (k * 4) as f32 * step_w;
+                painter.line_segment(
+                    [
+                        pos2(tx, viewport.min.y + RULER_H - 5.0) + o,
+                        pos2(tx, viewport.min.y + RULER_H) + o,
+                    ],
+                    Stroke::new(1.0, p.line_subtle),
+                );
+            }
         }
 
         // Gestures (content coordinates).
@@ -495,8 +651,15 @@ impl Shell {
             && let Some(press) = ui.input(|i| i.pointer.press_origin()).map(|q| q - o)
         {
             if in_ruler(press) {
+                // FL Studio style: drag the ruler to move the song position, Ctrl-drag to
+                // select a loop region.
+                let loop_select = ui.input(|i| i.modifiers.command);
                 self.playlist.drag = Some(Drag {
-                    kind: DragKind::Loop,
+                    kind: if loop_select {
+                        DragKind::Loop
+                    } else {
+                        DragKind::Marker
+                    },
                     original: clips.to_vec(),
                     index: 0,
                     origin: press,
@@ -514,8 +677,15 @@ impl Shell {
                 });
             }
         }
+        let step_at_f = |x: f32| f64::from(((x - HEADER_W) / step_w).max(0.0));
+        if let (Some(d), Some(q)) = (&self.playlist.drag, pointer)
+            && d.kind == DragKind::Marker
+        {
+            // Follows the pointer smoothly; playback jumps there on release.
+            self.playlist.marker = step_at_f(q.x);
+        }
         if let (Some(d), Some(q)) = (self.playlist.drag.clone(), pointer)
-            && d.kind != DragKind::Loop
+            && !matches!(d.kind, DragKind::Loop | DragKind::Marker)
         {
             let moved = drag_result(&d, q, step_w, snap);
             if moved != clips {
@@ -525,7 +695,10 @@ impl Shell {
         if resp.drag_stopped()
             && let Some(d) = self.playlist.drag.take()
         {
-            if d.kind == DragKind::Loop {
+            if d.kind == DragKind::Marker {
+                let at = self.playlist.marker;
+                self.set_marker(at);
+            } else if d.kind == DragKind::Loop {
                 if let Some((a, b)) = region
                     && a < b
                 {
@@ -544,8 +717,8 @@ impl Shell {
             && in_ruler(q)
             && !in_header(q)
         {
-            // The marker snaps to beats, whatever the clip snap.
-            self.set_marker(step_at(q.x) / 4 * 4);
+            // No snapping: the marker goes exactly where you click.
+            self.set_marker(step_at_f(q.x));
         }
         if resp.clicked()
             && let Some(q) = pointer
@@ -603,17 +776,12 @@ impl Shell {
         }
         if resp.secondary_clicked()
             && let Some(q) = pointer
+            && in_ruler(q)
+            && self.project.playlist.loop_region.is_some()
         {
-            if in_ruler(q) {
-                if self.project.playlist.loop_region.is_some() {
-                    self.edit(Command::SetLoopRegion(None));
-                }
-            } else if let Some((i, _)) = hit(clips, visible, step_w, q) {
-                let mut out = clips.to_vec();
-                out.remove(i);
-                self.edit(Command::SetClips(out));
-            }
+            self.edit(Command::SetLoopRegion(None));
         }
+        self.erase_clips(ui, pointer_in, viewport, visible);
 
         // Clips.
         let painter = painter.with_clip_rect(
@@ -708,8 +876,10 @@ impl Shell {
                     .shrink2(vec2(3.0, 0.0))
                     .intersect(painter.clip_rect()),
             );
+            // The name stays in view when the clip starts left of the screen.
+            let name_x = r.left().max(viewport.min.x + HEADER_W);
             inside.text(
-                pos2(r.left() + 5.0, r.top() + 2.0) + o,
+                pos2(name_x + 5.0, r.top() + 2.0) + o,
                 Align2::LEFT_TOP,
                 label,
                 FontId::proportional(11.0),
@@ -732,6 +902,10 @@ impl Shell {
         }
         // Song position marker (where playback and recording start).
         let mx = HEADER_W + self.playlist.marker as f32 * step_w;
+        let marker_drag = matches!(&self.playlist.drag, Some(d) if d.kind == DragKind::Marker);
+        let ruler_hover = resp
+            .hover_pos()
+            .is_some_and(|q| (q - o).y < viewport.min.y + RULER_H);
         if !(self.transport.playing && self.song_mode) {
             painter.line_segment(
                 [pos2(mx, viewport.min.y) + o, pos2(mx, viewport.max.y) + o],
@@ -747,13 +921,42 @@ impl Shell {
         let top = viewport.min.y;
         ui.painter().add(egui::Shape::convex_polygon(
             vec![
-                pos2(mx - 6.0, top + 2.0) + o,
-                pos2(mx + 6.0, top + 2.0) + o,
-                pos2(mx, top + RULER_H - 4.0) + o,
+                pos2(mx - 6.0, top + RULER_H - 12.0) + o,
+                pos2(mx + 6.0, top + RULER_H - 12.0) + o,
+                pos2(mx, top + RULER_H) + o,
             ],
             p.accent_pulse,
             Stroke::NONE,
         ));
+        if marker_drag || ruler_hover {
+            // The exact time of the marker (or of the pointer, before a click).
+            let at = if marker_drag {
+                self.playlist.marker
+            } else {
+                resp.hover_pos().map_or(0.0, |q| {
+                    f64::from(((q.x - o.x - HEADER_W) / step_w).max(0.0))
+                })
+            };
+            let x = HEADER_W + at as f32 * step_w;
+            let galley = ui.painter().layout_no_wrap(
+                super::format_time(self.steps_to_seconds(at)),
+                FontId::monospace(11.0),
+                p.bg_base,
+            );
+            let pos = pos2(x + 8.0, top + RULER_H + 4.0) + o;
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos, galley.size()).expand2(vec2(5.0, 2.0)),
+                CornerRadius::same(4),
+                p.accent_pulse,
+            );
+            ui.painter().galley(pos, galley, p.bg_base);
+            if !marker_drag {
+                ui.painter().line_segment(
+                    [pos2(x, top) + o, pos2(x, top + RULER_H) + o],
+                    Stroke::new(1.0, p.accent_pulse.gamma_multiply(0.6)),
+                );
+            }
+        }
         if self.transport.playing && self.song_mode && beat < 0.0 {
             let left = (-beat).ceil() as u32;
             let galley = ui.painter().layout_no_wrap(
@@ -818,6 +1021,15 @@ impl Shell {
 /// Draws an audio file's waveform in `area`, one bar per point, from the clip's left edge
 /// (`seconds_per_point` maps points to time). Stops where the file ends, so the drawing
 /// shows the real length of the audio.
+/// Every how many bars the ruler labels a bar, so labels (about 48 points wide) fit.
+fn label_stride(bar_w: f32) -> u32 {
+    let mut stride = 1;
+    while bar_w * (stride as f32) < 48.0 && stride < 1024 {
+        stride *= 2;
+    }
+    stride
+}
+
 fn paint_waveform(
     painter: &egui::Painter,
     area: Rect,
@@ -868,7 +1080,7 @@ fn drag_result(d: &Drag, q: Pos2, step_w: f32, snap: u32) -> Vec<Clip> {
             let end = round(i64::from(c.end()) + delta);
             c.length = (end - i64::from(c.start)).max(snap) as u32;
         }
-        DragKind::Loop => {}
+        DragKind::Loop | DragKind::Marker => {}
     }
     out
 }
@@ -939,6 +1151,44 @@ mod tests {
         fn is_audio_file(&self, path: &std::path::Path) -> bool {
             path.extension().is_some_and(|e| e == "wav")
         }
+    }
+
+    #[test]
+    fn ruler_labels_thin_out_when_zoomed_out() {
+        assert_eq!(label_stride(128.0), 1);
+        assert_eq!(label_stride(30.0), 2);
+        assert_eq!(label_stride(16.0), 4);
+    }
+
+    #[test]
+    fn times_read_as_minutes_seconds_hundredths() {
+        assert_eq!(crate::shell::format_time(0.0), "0:00.00");
+        assert_eq!(crate::shell::format_time(75.5), "1:15.50");
+    }
+
+    #[test]
+    fn playback_starts_between_steps_where_the_marker_is() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        shell.song_mode = true;
+        shell.set_marker(10.25);
+        shell.toggle_play(0.0);
+        assert_eq!(shell.playlist.play_from, 10);
+        assert!((shell.transport.steps_at - 0.25).abs() < 1e-9);
+        let beat = shell.beat_position(0.0);
+        assert_eq!(shell.song_step(beat), Some(10.25));
+    }
+
+    #[test]
+    fn sample_folders_are_remembered() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        shell.add_sample_folder(std::path::PathBuf::from("/music/loops"));
+        let text = shell.take_settings_change().expect("settings changed");
+        let mut other = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        other.load_settings(&ctx, Some(&text));
+        assert_eq!(other.browser_settings(), shell.browser_settings());
+        assert!(text.contains("sample_folder = /music/loops"));
     }
 
     #[test]

@@ -12,11 +12,25 @@ use nomus_core::{ChannelId, Command, Instrument, MAX_KEY, Note, TICKS_PER_STEP};
 use nomus_engine::{EngineCommand, MAX_CHANNELS};
 
 use super::Shell;
+use super::view::{ViewNav, ZoomRange};
 
 /// Height of one key row, in points.
 const ROW_H: f32 = 14.0;
 /// Width of one sixteenth-note step, in points.
 const STEP_W: f32 = 28.0;
+/// Mouse and keyboard controls of the Piano Roll, as in FL Studio.
+const MOUSE_HELP: &str = "Left click: draw a note · drag a note to move it, its right edge to resize\n\
+Drag on empty space: box-select · Ctrl+A: select all · Delete: delete selected · Q: quantize\n\
+Right click: delete a note · right-drag: delete every note you pass over\n\
+Ctrl + mouse wheel: zoom at the cursor · Page Up / Page Down: zoom · Shift+4: show the whole pattern\n\
+Middle button drag: move the view · wheel: scroll keys · Shift + wheel: scroll time\n\
+Alt: ignore the snap while drawing or moving";
+/// Horizontal zoom limits, in points per step.
+const ZOOM: ZoomRange = ZoomRange {
+    min: 4.0,
+    max: 120.0,
+    origin: KEYS_W,
+};
 /// Width of the sticky keyboard column.
 const KEYS_W: f32 = 44.0;
 /// Height of the velocity lane.
@@ -113,6 +127,12 @@ pub(super) struct PianoState {
     scrolled: bool,
     /// Horizontal scroll offset, shared with the velocity lane.
     scroll_x: f32,
+    /// Width of one step in points (horizontal zoom).
+    step_w: f32,
+    /// Zoom and pan state (Ctrl+wheel, middle-drag).
+    nav: ViewNav,
+    /// Notes as they were when a right-button erase drag began.
+    erase: Option<Vec<Note>>,
     /// MIDI target last sent to the engine.
     midi_target: Option<usize>,
     /// Whether a MIDI target was ever sent.
@@ -130,18 +150,21 @@ impl Default for PianoState {
             select_rect: None,
             scrolled: false,
             scroll_x: 0.0,
+            step_w: STEP_W,
+            nav: ViewNav::default(),
+            erase: None,
             midi_target: None,
             midi_sent: false,
         }
     }
 }
 
-fn tick_x(tick: i64) -> f32 {
-    KEYS_W + tick as f32 * STEP_W / TICKS_PER_STEP as f32
+fn tick_x(w: f32, tick: i64) -> f32 {
+    KEYS_W + tick as f32 * w / TICKS_PER_STEP as f32
 }
 
-fn x_tick(x: f32) -> i64 {
-    ((x - KEYS_W) * TICKS_PER_STEP as f32 / STEP_W).floor() as i64
+fn x_tick(w: f32, x: f32) -> i64 {
+    ((x - KEYS_W) * TICKS_PER_STEP as f32 / w).floor() as i64
 }
 
 fn key_y(key: u8) -> f32 {
@@ -156,11 +179,11 @@ fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-fn note_rect(n: &Note) -> Rect {
+fn note_rect(w: f32, n: &Note) -> Rect {
     Rect::from_min_max(
-        pos2(tick_x(i64::from(n.start)), key_y(n.key) + 1.0),
+        pos2(tick_x(w, i64::from(n.start)), key_y(n.key) + 1.0),
         pos2(
-            tick_x(i64::from(n.start + n.length)).max(tick_x(i64::from(n.start)) + 3.0),
+            tick_x(w, i64::from(n.start + n.length)).max(tick_x(w, i64::from(n.start)) + 3.0),
             key_y(n.key) + ROW_H - 1.0,
         ),
     )
@@ -178,9 +201,9 @@ fn key_name(key: u8) -> String {
 }
 
 /// Topmost note under content position `p`, and whether it is on the resize edge.
-fn hit(notes: &[Note], p: Pos2) -> Option<(usize, bool)> {
+fn hit(w: f32, notes: &[Note], p: Pos2) -> Option<(usize, bool)> {
     notes.iter().enumerate().rev().find_map(|(i, n)| {
-        let r = note_rect(n);
+        let r = note_rect(w, n);
         r.contains(p).then(|| (i, p.x >= r.right() - EDGE))
     })
 }
@@ -287,11 +310,23 @@ impl Shell {
         self.piano_shortcuts(ui, channel, &notes);
 
         let length = self.project.pattern(self.pattern).map_or(16, |x| x.length);
+        let grid_h = (ui.available_height() - LANE_H - 8.0).max(ROW_H * 8.0);
+        let view = Rect::from_min_size(
+            ui.available_rect_before_wrap().min,
+            vec2(ui.available_width(), grid_h),
+        );
+        let mut jump = self.piano.nav.input(ui, view, &mut self.piano.step_w, ZOOM);
+        let keyboard_free = ui.memory(|m| m.focused().is_none());
+        if keyboard_free && ui.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::Num4)) {
+            // Shift+4: show the whole pattern.
+            self.piano.step_w = ViewNav::fit(view.width(), f32::from(length.max(1)), ZOOM);
+            jump = Some(vec2(0.0, self.piano.nav.offset().y));
+        }
+        let w = self.piano.step_w;
         let content = vec2(
-            tick_x(i64::from(u32::from(length) * TICKS_PER_STEP)) + STEP_W * 4.0,
+            (tick_x(w, i64::from(u32::from(length) * TICKS_PER_STEP)) + w * 4.0).max(view.width()),
             f32::from(KEYS) * ROW_H,
         );
-        let grid_h = (ui.available_height() - LANE_H - 8.0).max(ROW_H * 8.0);
         let mut area = egui::ScrollArea::both()
             .id_salt("piano_roll")
             .max_height(grid_h)
@@ -300,14 +335,17 @@ impl Shell {
             // Centre around C4–C5 the first time the editor opens.
             area = area.vertical_scroll_offset(key_y(84));
             self.piano.scrolled = true;
+        } else if let Some(offset) = jump {
+            area = area.scroll_offset(offset);
         }
         let playhead = self.transport.playing.then(|| {
             let steps = (beat * 4.0).rem_euclid(f64::from(length.max(1)));
-            steps as f32 * STEP_W + KEYS_W
+            steps as f32 * w + KEYS_W
         });
-        area.show_viewport(ui, |ui, viewport| {
+        let out = area.show_viewport(ui, |ui, viewport| {
             self.piano_grid(ui, viewport, content, channel, &notes, playhead);
         });
+        self.piano.nav.remember(out.state.clamped_offset());
         ui.add_space(4.0);
         self.velocity_lane(ui, channel, &notes);
     }
@@ -354,13 +392,26 @@ impl Shell {
                 self.quantize(channel, notes);
             }
             ui.add_space(12.0);
-            ui.label(
-                RichText::new(
-                    "Click: draw · drag: move / resize edge / box-select · right-click: delete",
-                )
-                .size(11.0)
-                .color(p.text_muted),
+            ui.add_space(12.0);
+            ui.label(RichText::new("ZOOM").size(11.0).color(p.text_muted));
+            ui.add(
+                egui::Slider::new(&mut self.piano.step_w, ZOOM.min..=ZOOM.max)
+                    .logarithmic(true)
+                    .show_value(false),
+            )
+            .on_hover_text(
+                "Ctrl + mouse wheel zooms at the cursor. Page Up / Page Down also zoom.",
             );
+            ui.add_space(12.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Click: draw · right-drag: erase · Ctrl+wheel: zoom")
+                        .size(11.0)
+                        .color(p.text_muted),
+                )
+                .truncate(),
+            )
+            .on_hover_text(MOUSE_HELP);
         });
     }
 
@@ -395,6 +446,46 @@ impl Shell {
         }
     }
 
+    /// FL Studio's right button: a click deletes the note under the cursor and a drag
+    /// deletes every note it passes over, as one undo step.
+    fn erase_notes(&mut self, ui: &Ui, channel: ChannelId, pointer: Option<Pos2>) {
+        let (pressed, down) = ui.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Secondary),
+                i.pointer.secondary_down(),
+            )
+        });
+        let current = || {
+            self.project
+                .pattern(self.pattern)
+                .map(|pat| pat.notes(channel).to_vec())
+                .unwrap_or_default()
+        };
+        if pressed && pointer.is_some() {
+            self.piano.erase = Some(current());
+        }
+        if self.piano.erase.is_none() {
+            return;
+        }
+        if down {
+            let notes = current();
+            if let Some(q) = pointer
+                && let Some((i, _)) = hit(self.piano.step_w, &notes, q)
+            {
+                let mut out = notes;
+                let n = out.remove(i);
+                self.piano.selected.retain(|s| *s != (n.start, n.key));
+                self.set_notes_preview(channel, out);
+            }
+        } else if let Some(original) = self.piano.erase.take() {
+            let erased = current();
+            if erased != original {
+                self.set_notes_preview(channel, original);
+                self.commit_notes(channel, erased);
+            }
+        }
+    }
+
     fn quantize(&mut self, channel: ChannelId, notes: &[Note]) {
         let snap = self.piano.snap;
         let all = self.piano.selected.is_empty();
@@ -425,6 +516,7 @@ impl Shell {
         playhead: Option<f32>,
     ) {
         let p = self.palette;
+        let w = self.piano.step_w;
         let (resp, painter) = ui.allocate_painter(content, Sense::click_and_drag());
         let origin = resp.rect.min.to_vec2();
         self.piano.scroll_x = viewport.min.x;
@@ -434,7 +526,7 @@ impl Shell {
             .pattern(self.pattern)
             .map_or(16, |x| u32::from(x.length))
             * TICKS_PER_STEP;
-        let end_x = tick_x(i64::from(length_ticks));
+        let end_x = tick_x(w, i64::from(length_ticks));
 
         // Rows (only the visible ones).
         let first = y_key(viewport.max.y).clamp(0, i32::from(MAX_KEY)) as u8;
@@ -459,11 +551,11 @@ impl Shell {
             }
         }
         // Vertical lines: steps, beats (stronger) and bars.
-        let first_step = (x_tick(viewport.min.x).max(0) / i64::from(TICKS_PER_STEP)) as u32;
-        let last_step = (x_tick(viewport.max.x).max(0) / i64::from(TICKS_PER_STEP)) as u32 + 1;
+        let first_step = (x_tick(w, viewport.min.x).max(0) / i64::from(TICKS_PER_STEP)) as u32;
+        let last_step = (x_tick(w, viewport.max.x).max(0) / i64::from(TICKS_PER_STEP)) as u32 + 1;
         let beats_per_bar = u32::from(self.project.time_signature.numerator.max(1));
         for step in first_step..=last_step {
-            let x = tick_x(i64::from(step * TICKS_PER_STEP));
+            let x = tick_x(w, i64::from(step * TICKS_PER_STEP));
             let (w, c) = if step % (4 * beats_per_bar) == 0 {
                 (1.5, p.text_muted.gamma_multiply(0.5))
             } else if step % 4 == 0 {
@@ -493,7 +585,12 @@ impl Shell {
         let pointer = resp.interact_pointer_pos().map(|s| s - origin);
         let hover = resp.hover_pos().map(|s| s - origin);
         let over_keys = |q: Pos2| q.x < viewport.min.x + KEYS_W;
-        let snap = self.piano.snap;
+        // Holding Alt bypasses the snap, as in FL Studio.
+        let snap = if ui.input(|i| i.modifiers.alt) {
+            Snap::Off
+        } else {
+            self.piano.snap
+        };
         if resp.drag_started_by(egui::PointerButton::Primary)
             && let Some(q) = resp.interact_pointer_pos().map(|s| s - origin)
             && !over_keys(q)
@@ -501,7 +598,7 @@ impl Shell {
             let press = ui
                 .input(|i| i.pointer.press_origin())
                 .map_or(q, |s| s - origin);
-            let (kind, targets, anchor) = match hit(notes, press) {
+            let (kind, targets, anchor) = match hit(w, notes, press) {
                 Some((i, edge)) => {
                     let id = (notes[i].start, notes[i].key);
                     if !self.piano.selected.contains(&id) {
@@ -534,7 +631,7 @@ impl Shell {
         if let (Some(drag), Some(q)) = (self.piano.drag.clone(), pointer)
             && drag.kind != DragKind::Velocity
         {
-            let moved = drag_result(&drag, q, snap);
+            let moved = drag_result(w, &drag, q, snap);
             match drag.kind {
                 DragKind::Select => {
                     self.piano.select_rect = Some(Rect::from_two_pos(drag.origin, q));
@@ -554,7 +651,7 @@ impl Shell {
                 if let Some(r) = self.piano.select_rect.take() {
                     self.piano.selected = notes
                         .iter()
-                        .filter(|n| note_rect(n).intersects(r))
+                        .filter(|n| note_rect(w, n).intersects(r))
                         .map(|n| (n.start, n.key))
                         .collect();
                 }
@@ -564,7 +661,7 @@ impl Shell {
                 if moved != drag.original {
                     // Remember the edited notes' new identities as the selection.
                     let q = pointer.unwrap_or(drag.origin);
-                    let edited = drag_result(&drag, q, snap);
+                    let edited = drag_result(w, &drag, q, snap);
                     self.piano.selected = drag
                         .targets
                         .iter()
@@ -583,12 +680,12 @@ impl Shell {
             if over_keys(q) {
                 let key = y_key(q.y).clamp(0, i32::from(MAX_KEY)) as u8;
                 self.audition_key(channel, key, 100);
-            } else if let Some((i, _)) = hit(notes, q) {
+            } else if let Some((i, _)) = hit(w, notes, q) {
                 let n = notes[i];
                 self.piano.selected = vec![(n.start, n.key)];
                 self.audition_key(channel, n.key, n.velocity);
-            } else if x_tick(q.x) < i64::from(length_ticks) {
-                let start = snap.floor(x_tick(q.x)).max(0) as u32;
+            } else if x_tick(w, q.x) < i64::from(length_ticks) {
+                let start = snap.floor(x_tick(w, q.x)).max(0) as u32;
                 let key = y_key(q.y).clamp(0, i32::from(MAX_KEY)) as u8;
                 let note = Note {
                     start,
@@ -605,21 +702,18 @@ impl Shell {
                 self.piano.selected.clear();
             }
         }
-        if resp.secondary_clicked()
-            && let Some(q) = pointer
-            && let Some((i, _)) = hit(notes, q)
-        {
-            let mut out = notes.to_vec();
-            let n = out.remove(i);
-            self.piano.selected.retain(|s| *s != (n.start, n.key));
-            self.commit_notes(channel, out);
-        }
+        let latest = ui
+            .input(|i| i.pointer.latest_pos())
+            .filter(|q| resp.rect.contains(*q))
+            .map(|q| q - origin)
+            .filter(|q| !over_keys(*q));
+        self.erase_notes(ui, channel, latest);
 
         // Notes. During a move or resize the edited notes have new identities, so
         // highlight them from the drag instead of the stored selection.
         let highlighted: Vec<(u32, u8)> = match (&self.piano.drag, pointer) {
             (Some(d), Some(q)) if matches!(d.kind, DragKind::Move | DragKind::Resize) => {
-                let edited = drag_result(d, q, snap);
+                let edited = drag_result(w, d, q, snap);
                 d.targets
                     .iter()
                     .map(|&i| (edited[i].start, edited[i].key))
@@ -628,7 +722,7 @@ impl Shell {
             _ => self.piano.selected.clone(),
         };
         for n in notes {
-            let r = note_rect(n);
+            let r = note_rect(w, n);
             if !r.intersects(viewport) {
                 continue;
             }
@@ -703,7 +797,7 @@ impl Shell {
             && !over_keys(q)
         {
             let key = y_key(q.y).clamp(0, i32::from(MAX_KEY)) as u8;
-            let tip = match hit(notes, q) {
+            let tip = match hit(w, notes, q) {
                 Some((_, true)) => {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                     None
@@ -729,6 +823,7 @@ impl Shell {
 
     fn velocity_lane(&mut self, ui: &mut Ui, channel: ChannelId, notes: &[Note]) {
         let p = self.palette;
+        let w = self.piano.step_w;
         let width = ui.available_width();
         let (resp, painter) = ui.allocate_painter(vec2(width, LANE_H), Sense::click_and_drag());
         let rect = resp.rect;
@@ -741,7 +836,7 @@ impl Shell {
             p.text_muted,
         );
         let scroll = self.piano.scroll_x;
-        let x_of = |tick: u32| rect.left() + tick_x(i64::from(tick)) - scroll;
+        let x_of = |tick: u32| rect.left() + tick_x(w, i64::from(tick)) - scroll;
         let inner = rect.shrink2(vec2(0.0, 6.0));
         let painter = painter.with_clip_rect(Rect::from_min_max(
             pos2(rect.left() + KEYS_W, rect.top()),
@@ -772,7 +867,7 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(i, n)| (i, (x_of(n.start) - x).abs()))
-                .filter(|(_, d)| *d < STEP_W / 2.0)
+                .filter(|(_, d)| *d < w / 2.0)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i)
         };
@@ -822,12 +917,12 @@ impl Shell {
 }
 
 /// The note list a drag produces when the pointer is at content position `q`.
-fn drag_result(drag: &Drag, q: Pos2, snap: Snap) -> Vec<Note> {
+fn drag_result(w: f32, drag: &Drag, q: Pos2, snap: Snap) -> Vec<Note> {
     let mut out = drag.original.clone();
     let Some(anchor) = drag.original.get(drag.anchor).copied() else {
         return out;
     };
-    let raw = x_tick(q.x) - x_tick(drag.origin.x);
+    let raw = x_tick(w, q.x) - x_tick(w, drag.origin.x);
     match drag.kind {
         DragKind::Move => {
             let new_start = snap.round(i64::from(anchor.start) + raw).max(0);
@@ -869,10 +964,11 @@ mod tests {
 
     #[test]
     fn coordinates_round_trip() {
+        let w = STEP_W;
         for key in [0u8, 60, 127] {
             assert_eq!(y_key(key_y(key) + 1.0), i32::from(key));
         }
-        assert_eq!(x_tick(tick_x(48) + 0.1), 48);
+        assert_eq!(x_tick(w, tick_x(w, 48) + 0.1), 48);
     }
 
     #[test]
@@ -886,16 +982,17 @@ mod tests {
 
     #[test]
     fn move_snaps_the_anchor_and_shifts_targets_together() {
+        let w = STEP_W;
         let drag = Drag {
             kind: DragKind::Move,
             original: vec![note(0, 24, 60), note(24, 24, 62), note(96, 24, 50)],
             targets: vec![0, 1],
             anchor: 0,
-            origin: pos2(tick_x(0) + 2.0, key_y(60) + 2.0),
+            origin: pos2(tick_x(w, 0) + 2.0, key_y(60) + 2.0),
         };
         // Drag ~1.4 steps right and 2 keys up.
-        let q = pos2(tick_x(34) + 2.0, key_y(62) + 2.0);
-        let out = drag_result(&drag, q, Snap::Step);
+        let q = pos2(tick_x(w, 34) + 2.0, key_y(62) + 2.0);
+        let out = drag_result(w, &drag, q, Snap::Step);
         assert_eq!((out[0].start, out[0].key), (24, 62));
         assert_eq!((out[1].start, out[1].key), (48, 64));
         assert_eq!(out[2], drag.original[2], "untargeted note unchanged");
@@ -903,27 +1000,29 @@ mod tests {
 
     #[test]
     fn resize_keeps_at_least_one_grid_unit() {
+        let w = STEP_W;
         let drag = Drag {
             kind: DragKind::Resize,
             original: vec![note(0, 48, 60)],
             targets: vec![0],
             anchor: 0,
-            origin: pos2(tick_x(48), key_y(60) + 2.0),
+            origin: pos2(tick_x(w, 48), key_y(60) + 2.0),
         };
-        let out = drag_result(&drag, pos2(tick_x(-200), key_y(60)), Snap::Step);
+        let out = drag_result(w, &drag, pos2(tick_x(w, -200), key_y(60)), Snap::Step);
         assert_eq!(out[0].length, 24);
-        let out = drag_result(&drag, pos2(tick_x(70), key_y(60)), Snap::Step);
+        let out = drag_result(w, &drag, pos2(tick_x(w, 70), key_y(60)), Snap::Step);
         assert_eq!(out[0].length, 72);
     }
 
     #[test]
     fn hit_test_finds_edges() {
+        let w = STEP_W;
         let notes = [note(0, 24, 60)];
-        let mid = pos2(tick_x(6), key_y(60) + ROW_H / 2.0);
-        let edge = pos2(tick_x(24) - 2.0, key_y(60) + ROW_H / 2.0);
-        assert_eq!(hit(&notes, mid), Some((0, false)));
-        assert_eq!(hit(&notes, edge), Some((0, true)));
-        assert_eq!(hit(&notes, pos2(tick_x(40), key_y(60) + 5.0)), None);
+        let mid = pos2(tick_x(w, 6), key_y(60) + ROW_H / 2.0);
+        let edge = pos2(tick_x(w, 24) - 2.0, key_y(60) + ROW_H / 2.0);
+        assert_eq!(hit(w, &notes, mid), Some((0, false)));
+        assert_eq!(hit(w, &notes, edge), Some((0, true)));
+        assert_eq!(hit(w, &notes, pos2(tick_x(w, 40), key_y(60) + 5.0)), None);
     }
 
     #[test]

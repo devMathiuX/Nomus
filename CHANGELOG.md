@@ -13,15 +13,32 @@ All notable changes to this project are documented here. The format follows
 - Recording bar in the Playlist: one Record button records the microphone from the
   start marker onto the chosen track, with a one-bar count-in, metronome and input
   choices. The take is drawn live (red, with its level) and becomes an audio clip.
-- Song position marker: click the Playlist ruler to choose where playback and recording
-  start. Audio clips that begin earlier play from the matching point.
 - Drag files from the browser onto a Playlist track (a ghost shows the real length) or
   onto the Channel Rack.
 - Audio clips show their waveform, so a clip's length matches its sound.
-- Settings window (top right): theme, reduce motion, keyboard shortcuts.
+- Settings window (top right): theme, reduce motion, sample folders, keyboard shortcuts.
+- Song position marker that moves freely: drag along the Playlist ruler (no snapping)
+  and playback starts exactly there, even inside an audio clip. Ctrl+drag the ruler
+  selects a loop region, like FL Studio.
+- Time in seconds everywhere: the top bar shows minutes:seconds (with bar:beat:step),
+  the ruler shows the time under each bar, and the marker shows its exact time.
+- Browser folder menu: Music, Downloads, Desktop, Documents, Home, Recordings, or any
+  folder you choose; the browser remembers it. Also in Settings.
+- Selected-file panel in the browser: length, sample rate, waveform and preview
+  position.
+- Bottom panel: show the Channel Rack, Piano Roll or Mixer under the main view, so
+  both can be used at once (resizable; toggle next to the view tabs).
+- Icons instead of text buttons for record, stop, count-in, metronome, settings and
+  browser folders.
+- FL Studio mouse controls in the Playlist and Piano Roll: Ctrl + mouse wheel zooms at
+  the cursor, Page Up / Page Down zoom, the middle button drags the view, right-drag
+  deletes every clip or note it passes over (one undo step), and Alt ignores the snap.
+  Playlist keys: Home (back to the start), Shift+0 (centre on the song position),
+  Shift+4 (show the whole song). Hover the hint next to the zoom for the full list.
 
 ### Fixed
 
+- Stopping during the count-in no longer leaves a clip pointing at an empty file.
 - Windows: no console window opens next to Nomus.
 - Stopping playback (Space) silences audio clips and the browser preview instead of
   letting a song play to its end.
