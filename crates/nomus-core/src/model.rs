@@ -28,6 +28,8 @@ impl Color {
     pub const PULSE: Self = Self(0x3D, 0xFF, 0xB5);
     /// The Nomus secondary accent, `accent.ion` (`#8B6CFF`).
     pub const ION: Self = Self(0x8B, 0x6C, 0xFF);
+    /// The interface violet (`#7C6AF7`), the colour of new patterns.
+    pub const VIOLET: Self = Self(0x7C, 0x6A, 0xF7);
 }
 
 /// Musical time signature.
@@ -735,8 +737,20 @@ pub fn normalize_points(points: &mut Vec<AutomationPoint>) {
     points.reverse();
 }
 
+impl Default for ClipSource {
+    /// The first pattern of a fresh project (only used to fill struct literals).
+    fn default() -> Self {
+        Self::Pattern(PatternId(0))
+    }
+}
+
+/// Quietest clip gain, in tenths of a dB (−60 dB).
+pub const CLIP_GAIN_MIN: i16 = -600;
+/// Loudest clip gain, in tenths of a dB (+12 dB).
+pub const CLIP_GAIN_MAX: i16 = 120;
+
 /// A clip on the Playlist.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Clip {
     /// Track index, `0..PLAYLIST_TRACKS`.
     pub track: u16,
@@ -746,13 +760,94 @@ pub struct Clip {
     pub length: u32,
     /// What the clip plays.
     pub source: ClipSource,
+    /// Where in its source the clip starts, in steps: an audio clip skips this much of
+    /// its file and a pattern clip starts this far into its pattern. Slicing a clip or
+    /// trimming its left edge moves this.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub offset: u32,
+    /// Fade-in length of an audio clip, in ticks ([`TICKS_PER_STEP`] per step).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub fade_in: u32,
+    /// Fade-out length of an audio clip, in ticks.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub fade_out: u32,
+    /// Gain of an audio clip in tenths of a dB, [`CLIP_GAIN_MIN`]..=[`CLIP_GAIN_MAX`].
+    #[serde(default, skip_serializing_if = "is_zero_i16")]
+    pub gain: i16,
+    /// Muted clips stay on the Playlist but make no sound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_zero_i16(v: &i16) -> bool {
+    *v == 0
 }
 
 impl Clip {
+    /// A clip with no offset, fades, gain change or mute.
+    pub fn new(track: u16, start: u32, length: u32, source: ClipSource) -> Self {
+        Self {
+            track,
+            start,
+            length,
+            source,
+            ..Self::default()
+        }
+    }
+
     /// First step after the clip.
     pub fn end(&self) -> u32 {
         self.start.saturating_add(self.length)
     }
+
+    /// The clip gain as a linear factor.
+    pub fn gain_linear(&self) -> f32 {
+        10f32.powf(f32::from(self.gain.clamp(CLIP_GAIN_MIN, CLIP_GAIN_MAX)) / 200.0)
+    }
+
+    /// Splits the clip at song step `at` (strictly inside it) into a left and a right
+    /// part. The right part continues the source where the left one stops; the left part
+    /// keeps the fade-in and the right part the fade-out.
+    pub fn split(&self, at: u32) -> Option<(Self, Self)> {
+        if at <= self.start || at >= self.end() {
+            return None;
+        }
+        let cut = at - self.start;
+        let left = Self {
+            length: cut,
+            fade_out: 0,
+            fade_in: self.fade_in.min(cut * TICKS_PER_STEP),
+            ..self.clone()
+        };
+        let right_len = self.length - cut;
+        let right = Self {
+            start: at,
+            length: right_len,
+            offset: self.offset.saturating_add(cut),
+            fade_in: 0,
+            fade_out: self.fade_out.min(right_len * TICKS_PER_STEP),
+            ..self.clone()
+        };
+        Some((left, right))
+    }
+}
+
+/// One Playlist track's name and switches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlaylistTrack {
+    /// Display name (empty = "Track N").
+    pub name: String,
+    /// Muted tracks are silent.
+    pub mute: bool,
+    /// When any track is soloed, only soloed tracks are heard.
+    pub solo: bool,
 }
 
 /// The song arrangement.
@@ -762,6 +857,33 @@ pub struct Playlist {
     pub clips: Vec<Clip>,
     /// Loop region `(start, end)` in steps, `start < end`; `None` plays the whole song.
     pub loop_region: Option<(u32, u32)>,
+    /// Track names and mute/solo switches, by track index. Missing entries are defaults.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<PlaylistTrack>,
+}
+
+impl Playlist {
+    /// The settings of `track` (defaults when never changed).
+    pub fn track(&self, track: u16) -> PlaylistTrack {
+        self.tracks
+            .get(usize::from(track))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Whether clips on `track` are heard (track mute and solo).
+    pub fn track_audible(&self, track: u16) -> bool {
+        let solo = self.tracks.iter().any(|t| t.solo);
+        let t = self.tracks.get(usize::from(track));
+        let mute = t.is_some_and(|t| t.mute);
+        let soloed = t.is_some_and(|t| t.solo);
+        !mute && (!solo || soloed)
+    }
+
+    /// Whether `clip` makes sound: not muted itself, on an audible track.
+    pub fn clip_audible(&self, clip: &Clip) -> bool {
+        !clip.muted && self.track_audible(clip.track)
+    }
 }
 
 /// Sorts clips canonically and clamps their fields to valid ranges.
@@ -769,6 +891,10 @@ pub fn normalize_clips(clips: &mut Vec<Clip>) {
     for c in clips.iter_mut() {
         c.length = c.length.max(1);
         c.track = c.track.min(PLAYLIST_TRACKS - 1);
+        c.gain = c.gain.clamp(CLIP_GAIN_MIN, CLIP_GAIN_MAX);
+        let ticks = c.length.saturating_mul(TICKS_PER_STEP);
+        c.fade_in = c.fade_in.min(ticks);
+        c.fade_out = c.fade_out.min(ticks - c.fade_in);
     }
     clips.sort_by_key(|a| (a.track, a.start, a.length));
     clips.dedup();
@@ -802,7 +928,7 @@ impl Pattern {
         Self {
             id,
             name: name.into(),
-            color: Color::PULSE,
+            color: Color::VIOLET,
             length: DEFAULT_STEPS,
             rows: Vec::new(),
             notes: Vec::new(),

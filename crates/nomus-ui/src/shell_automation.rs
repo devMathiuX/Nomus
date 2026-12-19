@@ -133,6 +133,7 @@ impl Shell {
                 target,
                 points: vec![AutomationPoint { tick: 0, value }],
             },
+            ..Default::default()
         });
         self.edit(Command::SetClips(out));
         self.automation.editing = Some((track, start));

@@ -226,6 +226,7 @@ fn stopping_silences_audio_clips() {
         source: nomus_core::ClipSource::Audio {
             path: "song.wav".into(),
         },
+        ..Default::default()
     }])
     .apply(&mut p)
     .unwrap();
@@ -263,6 +264,7 @@ fn playing_from_inside_an_audio_clip_starts_at_the_matching_point() {
         source: nomus_core::ClipSource::Audio {
             path: "a.wav".into(),
         },
+        ..Default::default()
     }])
     .apply(&mut p)
     .unwrap();

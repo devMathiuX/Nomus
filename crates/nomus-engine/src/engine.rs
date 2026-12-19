@@ -1014,6 +1014,7 @@ impl Engine {
 
     /// Renders at most [`MAX_BLOCK`] frames: schedule, run plugins, then mix frame by
     /// frame. Track peaks are accumulated into `peaks` (`[0]` = master output).
+    #[allow(clippy::too_many_lines)] // schedule, plugins, mix: one real-time pass
     fn process_block(
         &mut self,
         left: &mut [f32],
@@ -1050,14 +1051,20 @@ impl Engine {
                 if t.channel == CLICK_CHANNEL {
                     self.click.trigger(t.key != 0);
                 } else if let Some(v) = self.voices.get_mut(usize::from(t.channel)) {
-                    let clip = self
-                        .plan
-                        .channels
-                        .get(usize::from(t.channel))
-                        .and_then(|c| c.clip_offset);
+                    let ch = self.plan.channels.get(usize::from(t.channel));
+                    let clip = ch.and_then(|c| c.clip_offset);
+                    let fade = ch.map(|c| c.clip_fade).unwrap_or_default();
                     match (clip, &mut *v) {
                         (Some(offset), Voice::Sampler(s)) => {
                             s.trigger_clip(t.velocity, offset as usize + t.offset as usize, t.gate);
+                            let spt = self.samples_per_step as f64 / f64::from(TICKS_PER_STEP);
+                            let frames = |ticks: u32| (f64::from(ticks) * spt) as u32;
+                            s.set_fade(nomus_dsp::ClipEnvelope {
+                                elapsed: frames(fade.into).saturating_add(t.offset),
+                                total: frames(fade.total),
+                                fade_in: frames(fade.fade_in),
+                                fade_out: frames(fade.fade_out),
+                            });
                         }
                         _ => v.trigger(t.key, t.velocity, t.gate),
                     }

@@ -10,8 +10,8 @@ use thiserror::Error;
 
 use crate::model::{
     Channel, ChannelId, Clip, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, MIXER_INSERTS,
-    MixerTrack, Note, NoteRow, Pattern, PatternId, Project, Step, StepRow, TimeSignature,
-    normalize_clips, normalize_notes, variation_label,
+    MixerTrack, Note, NoteRow, PLAYLIST_TRACKS, Pattern, PatternId, PlaylistTrack, Project, Step,
+    StepRow, TimeSignature, normalize_clips, normalize_notes, variation_label,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -151,6 +151,13 @@ pub enum Command {
     SetClips(Vec<Clip>),
     /// Set or clear the Playlist loop region (`start < end`, in steps).
     SetLoopRegion(Option<(u32, u32)>),
+    /// Rename a Playlist track or change its mute and solo switches.
+    SetPlaylistTrack {
+        /// Track index, `0..PLAYLIST_TRACKS`.
+        track: u16,
+        /// New settings.
+        settings: PlaylistTrack,
+    },
     /// Remove a channel and all its step rows and notes.
     RemoveChannel {
         /// Channel to remove.
@@ -570,6 +577,27 @@ impl Command {
                     return Err(CoreError::InvalidRange);
                 }
                 Self::SetLoopRegion(std::mem::replace(&mut project.playlist.loop_region, region))
+            }
+            Self::SetPlaylistTrack { track, settings } => {
+                if track >= PLAYLIST_TRACKS {
+                    return Err(CoreError::OutOfRange(u32::from(track)));
+                }
+                let tracks = &mut project.playlist.tracks;
+                if tracks.len() <= usize::from(track) {
+                    tracks.resize(usize::from(track) + 1, PlaylistTrack::default());
+                }
+                let old = std::mem::replace(&mut tracks[usize::from(track)], settings);
+                // Keep the list as short as it needs to be.
+                while tracks
+                    .last()
+                    .is_some_and(|t| *t == PlaylistTrack::default())
+                {
+                    tracks.pop();
+                }
+                Self::SetPlaylistTrack {
+                    track,
+                    settings: old,
+                }
             }
             Self::SetNotes {
                 pattern,

@@ -56,6 +56,37 @@ pub struct SamplerVoice {
     tail_left: u32,
     /// Frames left before a gated hit stops (`None` = play to the end).
     limit: Option<u32>,
+    /// Fade-in/out envelope of an audio clip.
+    fade: Option<ClipEnvelope>,
+}
+
+/// Fades of an audio clip, in frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClipEnvelope {
+    /// Frames of the clip already behind the playback position.
+    pub elapsed: u32,
+    /// The clip's whole length.
+    pub total: u32,
+    /// Fade-in length.
+    pub fade_in: u32,
+    /// Fade-out length.
+    pub fade_out: u32,
+}
+
+impl ClipEnvelope {
+    /// Gain at the current position, `0.0..=1.0`.
+    #[inline]
+    pub fn gain(&self) -> f32 {
+        let mut g = 1.0;
+        if self.fade_in > 0 && self.elapsed < self.fade_in {
+            g *= self.elapsed as f32 / self.fade_in as f32;
+        }
+        let left = self.total.saturating_sub(self.elapsed);
+        if self.fade_out > 0 && left < self.fade_out {
+            g *= left as f32 / self.fade_out as f32;
+        }
+        g
+    }
 }
 
 impl SamplerVoice {
@@ -97,6 +128,7 @@ impl SamplerVoice {
         self.gain = velocity.clamp(0.0, 1.0);
         self.playing = true;
         self.limit = None;
+        self.fade = None;
     }
 
     /// Starts the sample `offset` frames in and stops it (with the declick fade) after
@@ -108,11 +140,16 @@ impl SamplerVoice {
         self.limit = Some(frames);
     }
 
+    /// Shapes the hit started by [`trigger_clip`](Self::trigger_clip) with fades.
+    pub fn set_fade(&mut self, envelope: ClipEnvelope) {
+        self.fade = (envelope.fade_in > 0 || envelope.fade_out > 0).then_some(envelope);
+    }
+
     /// Stops immediately (with the declick fade).
     pub fn stop(&mut self) {
         if self.playing {
             self.tail_pos = self.pos;
-            self.tail_gain = self.gain;
+            self.tail_gain = self.gain * self.fade.map_or(1.0, |f| f.gain());
             self.tail_left = DECLICK;
             self.playing = false;
         }
@@ -139,8 +176,13 @@ impl SamplerVoice {
                 *left -= 1;
             }
             if self.pos < len {
-                l = s.left[self.pos] * self.gain;
-                r = s.right[self.pos] * self.gain;
+                let mut g = self.gain;
+                if let Some(f) = &mut self.fade {
+                    g *= f.gain();
+                    f.elapsed = f.elapsed.saturating_add(1);
+                }
+                l = s.left[self.pos] * g;
+                r = s.right[self.pos] * g;
                 self.pos += 1;
             } else {
                 self.playing = false;
@@ -172,6 +214,30 @@ mod tests {
             right: v,
             sample_rate: 48_000,
         })
+    }
+
+    #[test]
+    fn clip_fades_shape_the_sound() {
+        let mut v = SamplerVoice::new(Some(Arc::new(SampleData {
+            left: vec![1.0; 100],
+            right: vec![1.0; 100],
+            sample_rate: 48_000,
+        })));
+        v.trigger_clip(1.0, 0, 100);
+        v.set_fade(ClipEnvelope {
+            elapsed: 0,
+            total: 100,
+            fade_in: 10,
+            fade_out: 20,
+        });
+        let out: Vec<f32> = (0..100).map(|_| v.next_frame().0).collect();
+        assert!(out[0].abs() < 1e-6, "starts silent");
+        assert!((out[5] - 0.5).abs() < 1e-6, "half way through the fade-in");
+        assert!((out[50] - 1.0).abs() < 1e-6, "full level in the middle");
+        assert!(
+            (out[90] - 0.5).abs() < 1e-6,
+            "half way through the fade-out"
+        );
     }
 
     #[test]
