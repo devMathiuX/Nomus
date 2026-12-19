@@ -83,11 +83,7 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
                 );
             }
             for cell in CELLS {
-                rgb = blend(
-                    rgb,
-                    p.brand,
-                    aa(rounded_rect_sdf(m, cell, RADIUS) * k),
-                );
+                rgb = blend(rgb, p.brand, aa(rounded_rect_sdf(m, cell, RADIUS) * k));
             }
             out.extend([
                 rgb[0] as u8,
