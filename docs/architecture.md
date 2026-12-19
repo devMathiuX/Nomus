@@ -13,7 +13,7 @@
                  └─────┬──────┘
                        │ uses
                  ┌─────▼──────┐    ┌──────────────┐
-                 │ nomus-dsp  │    │ nomus-plugins │ (CLAP, v0.2)
+                 │ nomus-dsp  │    │ nomus-plugins │ (CLAP, VST3)
                  └────────────┘    └──────────────┘
                        │
                  ┌─────▼──────┐    ┌──────────────┐
@@ -30,7 +30,7 @@
 | `nomus-project` | RON serialization with `format_version`, migrations, validation of untrusted files | core |
 | `nomus-engine` | Real-time transport, scheduler, mixing, metering; render plan; offline render (ADR 0005) | core, dsp |
 | `nomus-dsp` | Built-in instruments and effects, DSP primitives; allocation-free after construction | — |
-| `nomus-plugins` | CLAP hosting via `clack` (v0.2) | engine |
+| `nomus-plugins` | CLAP hosting via `clack`, VST3 hosting via `vst3` | engine |
 | `nomus-io` | Audio output stream (cpal), MIDI input (midir), sample decode (symphonia), resampling (rubato), WAV export (hound) | engine |
 | `nomus-ui` | Theme, brand mark, widgets, panels (egui); compiles render plans and talks to the engine through its queue handle | core, engine |
 | `nomus-app` | The `nomus` binary: wiring, settings, windowing (eframe + wgpu) | all |

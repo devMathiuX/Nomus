@@ -275,7 +275,7 @@ fn spanish(english: &str) -> Option<&'static str> {
         "Mute" => "Silenciar",
         "Solo" => "Solo",
         "Scan for plugins" => "Buscar plugins",
-        "No CLAP effects found." => "No se encontraron efectos CLAP.",
+        "No effect plugins found." => "No se encontraron plugins de efectos.",
         "Remove send" => "Quitar envío",
         "Send this insert to a bus (a higher-numbered insert)" => {
             "Enviar este canal a un bus (un canal de número mayor)"

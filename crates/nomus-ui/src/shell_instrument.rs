@@ -8,6 +8,7 @@ use nomus_core::{
 };
 
 use super::Shell;
+use super::plugins::plugin_format;
 use crate::widgets::{self, KnobEdit};
 
 /// Live-edit state of a synth parameter knob.
@@ -129,7 +130,8 @@ impl Shell {
                 } => {
                     ui.label(RichText::new(name).color(p.text_primary).strong());
                     ui.label(
-                        RichText::new(format!("CLAP plugin · {plugin_id}")).color(p.text_muted),
+                        RichText::new(format!("{} plugin · {plugin_id}", plugin_format(plugin_id)))
+                            .color(p.text_muted),
                     );
                     ui.add_space(4.0);
                     let title = format!("{} — {name}", channel.name);

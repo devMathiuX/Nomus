@@ -355,7 +355,7 @@ impl Shell {
                                     Some(list) if list.is_empty() => {
                                         ui.label(
                                             RichText::new(crate::i18n::tr(
-                                                "No CLAP effects found.",
+                                                "No effect plugins found.",
                                             ))
                                             .color(p.text_muted),
                                         );
