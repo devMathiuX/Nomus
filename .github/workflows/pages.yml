@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _site/brand/fonts
-          cp site/* _site/
+          cp -r site/. _site/
           cp assets/brand/*.svg _site/brand/
           cp assets/brand/fonts/*.ttf assets/brand/fonts/OFL-*.txt _site/brand/fonts/
           cp docs/images/screenshot.png _site/brand/screenshot.png
