@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- VST3 plugins: "Scan for plugins" now also finds `.vst3` bundles in the standard
+  folders (Windows `C:\Program Files\Common Files\VST3`, macOS
+  `/Library/Audio/Plug-Ins/VST3`, Linux `~/.vst3` and `/usr/lib/vst3`, plus
+  `VST3_PATH`). VST3 instruments go in the Channel Rack and effects in mixer slots,
+  with their own editor window, parameter automation, and state saved in the project.
+  A plugin installed as both CLAP and VST3 shows " (VST3)" after its name.
+
 ## [0.3.1] - 2026-12-18
 
 ### Added

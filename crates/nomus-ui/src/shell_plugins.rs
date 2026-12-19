@@ -16,7 +16,7 @@ type SlotPlugins = HashMap<(u8, usize), (String, Option<Vec<u8>>)>;
 /// A plugin the backend found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginListing {
-    /// CLAP plugin id.
+    /// Plugin id (a CLAP id, or `vst3:` and the class id).
     pub id: String,
     /// Display name.
     pub name: String,
@@ -37,6 +37,15 @@ pub struct ParamListing {
     pub name: String,
     /// Default value, normalized `0.0..=1.0` over the parameter's range.
     pub default: f32,
+}
+
+/// The format name of plugin `id`, for display.
+pub(super) fn plugin_format(id: &str) -> &'static str {
+    if id.starts_with("vst3:") {
+        "VST3"
+    } else {
+        "CLAP"
+    }
 }
 
 /// Finds and runs plugins. Implemented by the app (on top of `nomus-plugins`), so the UI
@@ -561,7 +570,7 @@ impl Shell {
             } else {
                 "Scan for plugins"
             })
-            .on_hover_text("Looks for CLAP plugins in the standard folders")
+            .on_hover_text("Looks for CLAP and VST3 plugins in the standard folders")
             .clicked()
         {
             self.plugins.listing = Some(backend.scan());
@@ -582,7 +591,7 @@ impl Shell {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if listing.is_empty() {
-                    ui.label(RichText::new("No CLAP plugins found.").color(p.text_muted));
+                    ui.label(RichText::new("No CLAP or VST3 plugins found.").color(p.text_muted));
                 }
                 for l in &listing {
                     let tip = if l.vendor.is_empty() {

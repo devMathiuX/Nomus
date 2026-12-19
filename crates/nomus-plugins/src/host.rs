@@ -296,8 +296,12 @@ impl HostedPlugin {
         })
     }
 
-    /// Deactivates the plugin, taking back its processor (call on the main thread).
-    pub fn deactivate(&mut self, mut processor: ClapProcessor) {
+    /// Deactivates the plugin, taking back its processor (call on the main thread). A
+    /// processor of another plugin format is just dropped.
+    pub fn deactivate(&mut self, processor: impl Into<crate::PluginProcessor>) {
+        let crate::PluginProcessor::Clap(mut processor) = processor.into() else {
+            return;
+        };
         if let Some(p) = processor.processor.take() {
             self.instance.deactivate(p.into_stopped());
         }

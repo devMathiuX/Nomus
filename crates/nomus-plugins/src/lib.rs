@@ -1,9 +1,11 @@
-//! CLAP plugin hosting for Nomus.
+//! CLAP and VST3 plugin hosting for Nomus.
 //!
 //! It finds CLAP bundles in the standard locations, lists the plugins they contain, and
 //! runs plugin instances ([`HostedPlugin`], [`ClapProcessor`]). Loading a bundle runs its
 //! code in-process; a crashing plugin can take the app down, so scanning happens on
 //! demand (not at start-up) and results are meant to be cached by the caller.
+//!
+//! VST3 hosting lives in [`vst3`]; [`PluginProcessor`] lets the engine run either kind.
 
 use std::ffi::{CStr, CString, OsStr};
 use std::path::{Path, PathBuf};
@@ -13,12 +15,56 @@ use thiserror::Error;
 
 mod editor;
 mod host;
+pub mod vst3;
 
 pub use host::{
     ClapProcessor, HostRequests, HostedPlugin, MAX_BLOCK, NoteEvent, ParamChange, ParamInfo,
 };
 
-/// What a plugin is for, from its CLAP features.
+/// The audio-thread half of a plugin of either format.
+#[derive(Debug)]
+pub enum PluginProcessor {
+    /// A CLAP plugin.
+    Clap(ClapProcessor),
+    /// A VST3 plugin.
+    Vst3(vst3::Vst3Processor),
+}
+
+impl From<ClapProcessor> for PluginProcessor {
+    fn from(p: ClapProcessor) -> Self {
+        Self::Clap(p)
+    }
+}
+
+impl From<vst3::Vst3Processor> for PluginProcessor {
+    fn from(p: vst3::Vst3Processor) -> Self {
+        Self::Vst3(p)
+    }
+}
+
+impl PluginProcessor {
+    /// Processes one stereo block in place; see [`ClapProcessor::process_with`].
+    /// Parameter values are plain values within the ranges [`ParamInfo`] reported.
+    pub fn process_with(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        notes: &[NoteEvent],
+        params: &[ParamChange],
+    ) {
+        match self {
+            Self::Clap(p) => p.process_with(left, right, notes, params),
+            Self::Vst3(p) => p.process_with(left, right, notes, params),
+        }
+    }
+
+    /// Processes one stereo block in place with note events only.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32], notes: &[NoteEvent]) {
+        self.process_with(left, right, notes, &[]);
+    }
+}
+
+/// What a plugin is for, from its CLAP features (or VST3 sub-categories).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginKind {
     /// Generates audio from notes (`instrument`).
