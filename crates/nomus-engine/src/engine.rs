@@ -169,6 +169,8 @@ struct Trigger {
     key: u8,
     velocity: f32,
     gate: u32,
+    /// Index of the note in its channel (audio clips look up their part of the file).
+    note: u32,
     /// Extra frames into an audio clip's file (playback started inside the clip).
     offset: u32,
 }
@@ -676,16 +678,23 @@ impl Engine {
         self.count_in = (count > 0).then_some((f64::from(count), 0.0));
     }
 
+    /// Exact length of a tick in frames (`samples_per_step` is rounded down, which would
+    /// leave a gap after a long clip).
+    fn samples_per_tick(&self) -> f64 {
+        f64::from(self.sample_rate.max(1.0)) * 15.0
+            / (f64::from(self.plan.bpm.max(1.0)) * f64::from(TICKS_PER_STEP))
+    }
+
     /// Starts the audio clips that began before the start position, from the matching
     /// point of their file, on `frame`.
     fn catch_up_clips(&mut self, frame: u32) {
-        let samples_per_tick = self.samples_per_step as f64 / f64::from(TICKS_PER_STEP);
+        let samples_per_tick = self.samples_per_tick();
         let now = self.position * f64::from(TICKS_PER_STEP);
         for (c, ch) in self.plan.channels.iter().enumerate() {
-            if ch.clip_offset.is_none() {
+            if ch.clips.is_empty() {
                 continue;
             }
-            for n in &ch.notes {
+            for (k, n) in ch.notes.iter().enumerate() {
                 let (start, end) = (f64::from(n.start), f64::from(n.start + n.length));
                 if start < now && end > now && self.triggers.len() < self.triggers.capacity() {
                     self.triggers.push(Trigger {
@@ -694,6 +703,7 @@ impl Engine {
                         key: n.key,
                         velocity: n.velocity,
                         gate: ((end - now) * samples_per_tick) as u32,
+                        note: k as u32,
                         offset: ((now - start) * samples_per_tick) as u32,
                     });
                 }
@@ -716,7 +726,7 @@ impl Engine {
                     // Notes ring out, but audio clips (whole songs, takes) stop with the
                     // transport.
                     for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
-                        if ch.clip_offset.is_some()
+                        if !ch.clips.is_empty()
                             && let Voice::Sampler(s) = voice
                         {
                             s.stop();
@@ -812,6 +822,7 @@ impl Engine {
                     key: u8::from(accent),
                     velocity: 1.0,
                     gate: 0,
+                    note: 0,
                     offset: 0,
                 });
             }
@@ -830,6 +841,7 @@ impl Engine {
                         key: STEP_KEY,
                         velocity: vel,
                         gate,
+                        note: 0,
                         offset: 0,
                     },
                 );
@@ -857,7 +869,7 @@ impl Engine {
         if local == 0 {
             self.note_cursor.fill(0);
         }
-        let samples_per_tick = self.samples_per_step as f32 / TICKS_PER_STEP as f32;
+        let samples_per_tick = self.samples_per_tick();
         for ((c, ch), cursor) in self
             .plan
             .channels
@@ -870,7 +882,7 @@ impl Engine {
                     break;
                 }
                 if n.start == local {
-                    let gate = (n.length as f32 * samples_per_tick) as u32;
+                    let gate = (f64::from(n.length) * samples_per_tick).round() as u32;
                     schedule(
                         &mut self.plugins,
                         &mut self.triggers,
@@ -881,6 +893,7 @@ impl Engine {
                             key: n.key,
                             velocity: n.velocity,
                             gate: gate.max(1),
+                            note: *cursor as u32,
                             offset: 0,
                         },
                     );
@@ -982,6 +995,7 @@ impl Engine {
                             key: u8::from(accent),
                             velocity: 1.0,
                             gate: 0,
+                            note: 0,
                             offset: 0,
                         });
                     }
@@ -1042,6 +1056,7 @@ impl Engine {
         }
         let mut heard = [false; MIXER_TRACKS];
         let mut next = 0;
+        let samples_per_tick = self.samples_per_tick();
         // `i` indexes the triggers, the plugin outputs and every bus at once.
         #[allow(clippy::needless_range_loop)]
         for i in 0..frames {
@@ -1052,18 +1067,20 @@ impl Engine {
                     self.click.trigger(t.key != 0);
                 } else if let Some(v) = self.voices.get_mut(usize::from(t.channel)) {
                     let ch = self.plan.channels.get(usize::from(t.channel));
-                    let clip = ch.and_then(|c| c.clip_offset);
-                    let fade = ch.map(|c| c.clip_fade).unwrap_or_default();
+                    let clip = ch.and_then(|c| c.clips.get(t.note as usize).copied());
                     match (clip, &mut *v) {
-                        (Some(offset), Voice::Sampler(s)) => {
-                            s.trigger_clip(t.velocity, offset as usize + t.offset as usize, t.gate);
-                            let spt = self.samples_per_step as f64 / f64::from(TICKS_PER_STEP);
-                            let frames = |ticks: u32| (f64::from(ticks) * spt) as u32;
+                        (Some(clip), Voice::Sampler(s)) => {
+                            s.trigger_clip(
+                                t.velocity,
+                                clip.offset as usize + t.offset as usize,
+                                t.gate,
+                            );
+                            let frames = |ticks: u32| (f64::from(ticks) * samples_per_tick) as u32;
                             s.set_fade(nomus_dsp::ClipEnvelope {
-                                elapsed: frames(fade.into).saturating_add(t.offset),
-                                total: frames(fade.total),
-                                fade_in: frames(fade.fade_in),
-                                fade_out: frames(fade.fade_out),
+                                elapsed: frames(clip.into).saturating_add(t.offset),
+                                total: frames(clip.total),
+                                fade_in: frames(clip.fade_in),
+                                fade_out: frames(clip.fade_out),
                             });
                         }
                         _ => v.trigger(t.key, t.velocity, t.gate),
