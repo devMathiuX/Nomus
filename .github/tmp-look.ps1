@@ -63,26 +63,26 @@ $r = Rect; Click ($r.R - 115) ($r.T + 22); Say "minimize"; Shot "4-taskbar"
 $r = Rect; Click ($r.R - 23) ($r.T + 22); Start-Sleep 3; "closed: $($p.HasExited)"
 Get-Content out\err.txt, out\log.txt | Select-Object -Last 15
 
-function Bar($n) {
+function BarShot($n) {
   $i = New-Object System.Drawing.Bitmap 900, 60
   $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(500, 1020, 0, 0, $i.Size); $i.Save("$pwd\out\bar-$n.png")
 }
-function Try($n, $exe) {
+function Probe($n, $exe) {
   $q = Start-Process $exe -PassThru; Start-Sleep 10; $q.Refresh(); $w = $q.MainWindowHandle
   foreach ($k in 0, 1, 2) {
     $ic = [U]::SendMessage($w, 0x7F, [IntPtr]$k, [IntPtr]0)
     "$n icon $k = $ic"
     if ($ic -ne 0) { try { [System.Drawing.Icon]::FromHandle($ic).ToBitmap().Save("$pwd\out\hicon-$n-$k.png") } catch { "  bad: $_" } }
   }
-  Bar $n; $q.CloseMainWindow() | Out-Null; Start-Sleep 2; if (!$q.HasExited) { $q.Kill() }
+  BarShot $n; $q.CloseMainWindow() | Out-Null; Start-Sleep 2; if (!$q.HasExited) { $q.Kill() }
 }
-Try "installed" "$dir\nomus.exe"
+Probe "installed" "$dir\nomus.exe"
 mkdir C:\other | Out-Null; Copy-Item "$dir\nomus.exe" C:\other\nomus2.exe
-Try "copy" "C:\other\nomus2.exe"
+Probe "copy" "C:\other\nomus2.exe"
 Invoke-WebRequest https://github.com/devMathiuX/Nomus/releases/download/v0.4.0/nomus-0.4.0-windows-x86_64.zip -OutFile old.zip
 Expand-Archive old.zip C:\old; $old = (Get-ChildItem C:\old -Recurse -Filter nomus.exe)[0].FullName
-Try "old" $old
+Probe "old" $old
 Stop-Process -Name explorer -Force; Start-Sleep 12
-Try "installed-after-explorer" "$dir\nomus.exe"
-Try "copy-after-explorer" "C:\other\nomus2.exe"
+Probe "installed-after-explorer" "$dir\nomus.exe"
+Probe "copy-after-explorer" "C:\other\nomus2.exe"
 Shot "5-desktop"
