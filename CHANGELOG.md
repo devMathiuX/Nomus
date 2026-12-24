@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Windows: the top bar is now the title bar. Minimize, maximize and close sit at its
+  right end, its empty parts move the window (double-click maximizes), and the project's
+  name shows in the middle.
 - The Slice tool cuts on the finest grid lines in view instead of the snap (which
   starts at one bar): steps at the normal zoom, half and quarter steps when zoomed in.
   The lines show on the clip under the pointer. Hold Alt to cut audio anywhere, and
@@ -20,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Windows: the Nomus logo shows on `nomus.exe`, the taskbar, the shortcuts and `.nomus`
+  files.
 - Cutting an audio clip no longer makes a tiny bump where the two pieces meet.
 - Cutting an automation clip keeps its curve in both pieces.
 

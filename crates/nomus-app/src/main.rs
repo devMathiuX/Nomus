@@ -10,6 +10,8 @@ mod plugins;
 mod session;
 mod update;
 mod updater;
+#[cfg(windows)]
+mod window_icon;
 
 use std::path::{Path, PathBuf};
 
@@ -478,11 +480,19 @@ fn main() -> Result<()> {
         .init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting Nomus");
 
-    let icon = egui::IconData {
-        rgba: nomus_ui::logo::icon_rgba(64),
-        width: 64,
-        height: 64,
+    // On Windows `window_icon` sets it; an empty icon keeps eframe from replacing that.
+    let icon = if cfg!(windows) {
+        egui::IconData::default()
+    } else {
+        egui::IconData {
+            rgba: nomus_ui::logo::icon_rgba(64),
+            width: 64,
+            height: 64,
+        }
     };
+    // On Windows the top bar is also the title bar. Elsewhere the system draws the frame;
+    // NOMUS_OWN_FRAME=1 turns ours on there, to work on it without a Windows machine.
+    let own_frame = cfg!(windows) || std::env::var_os("NOMUS_OWN_FRAME").is_some_and(|v| v == "1");
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -490,13 +500,16 @@ fn main() -> Result<()> {
             .with_app_id("nomus")
             .with_inner_size([1280.0, 760.0])
             .with_min_inner_size([720.0, 420.0])
+            .with_decorations(!own_frame)
             .with_icon(icon),
         ..Default::default()
     };
     eframe::run_native(
         "Nomus",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
+            #[cfg(windows)]
+            window_icon::set(cc);
             let (audio, mut engine) = match AudioOutput::start() {
                 Ok((audio, handle)) => (Some(audio), Some(handle)),
                 Err(e) => {
@@ -511,6 +524,7 @@ fn main() -> Result<()> {
                 .map(MidiInputs::connect_all);
             let (session, recovered) = Session::open();
             let mut shell = Shell::new(&cc.egui_ctx, demo_project(), engine);
+            shell.set_own_frame(own_frame);
             shell.set_input_device(session.input_device());
             if let Some(keymap) = session.keymap() {
                 shell.load_keymap(&keymap);
