@@ -28,11 +28,22 @@ All notable changes to this project are documented here. The format follows
   effects too.
 - Project files are now format 6. Older projects open as before; older versions of Nomus
   cannot open projects saved by this one.
+- The Slice tool cuts on the finest grid lines in view instead of the snap (which
+  starts at one bar): steps at the normal zoom, half and quarter steps when zoomed in.
+  The lines show on the clip under the pointer. Hold Alt to cut audio anywhere, and
+  drag down to cut several tracks at once.
+- With the snap off (or Alt held), audio clips move and resize freely instead of by
+  one step.
+- Small clips can be moved: their edges no longer cover the whole clip.
+- The pieces of a cut-up audio clip share one engine channel, so a song can hold any
+  number of them.
 
 ### Fixed
 
 - Opening another project with the same plugin in the same place now loads that project's
   plugin settings.
+- Cutting an audio clip no longer makes a tiny bump where the two pieces meet.
+- Cutting an automation clip keeps its curve in both pieces.
 
 ## [0.4.0] - 2026-12-19
 

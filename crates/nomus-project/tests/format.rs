@@ -340,3 +340,24 @@ fn playlist_track_colour_and_insert_round_trip() {
     assert_eq!(back.playlist.tracks[0], p.playlist.tracks[0]);
     assert_eq!(back.playlist.tracks[1].insert, 0, "no such insert");
 }
+
+#[test]
+fn pieces_cut_between_steps_round_trip() {
+    use nomus_core::{Clip, ClipSource};
+    let mut p = Project::with_default_kit();
+    let whole = Clip::new(
+        0,
+        0,
+        16,
+        ClipSource::Audio {
+            path: "a.wav".into(),
+        },
+    );
+    let (a, b) = whole.split_at_tick(100).unwrap();
+    p.playlist.clips = vec![a, b];
+    let text = to_string(&p).unwrap();
+    assert_eq!(from_str(&text).unwrap().playlist.clips, p.playlist.clips);
+    // Whole-step clips are written as before.
+    p.playlist.clips = vec![whole];
+    assert!(!to_string(&p).unwrap().contains("fine"));
+}

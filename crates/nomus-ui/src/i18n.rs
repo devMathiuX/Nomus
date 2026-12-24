@@ -155,8 +155,8 @@ fn spanish(english: &str) -> Option<&'static str> {
         "Select (E): click a clip to select it, drag to select several" => {
             "Seleccionar (E): clic en un clip para elegirlo, arrastra para elegir varios"
         }
-        "Slice (C): click a clip where it should be cut" => {
-            "Cortar (C): clic en un clip donde quieras cortarlo"
+        "Slice (C): click where to cut, drag down to cut several tracks, Alt = cut anywhere" => {
+            "Cortar (C): clic donde quieras cortar, arrastra hacia abajo para cortar varias pistas, Alt = cortar en cualquier punto"
         }
         "Mute (T): click a clip to mute or unmute it" => {
             "Silenciar (T): clic en un clip para silenciarlo o activarlo"
@@ -341,7 +341,8 @@ Delete: delete the selection · Ctrl+D: duplicate it · Alt+M: mute it\n\
 Ctrl + mouse wheel: zoom at the cursor · Page Up / Page Down: zoom\n\
 Middle button drag: move the view · wheel: scroll tracks · Shift + wheel: scroll time\n\
 Ruler: click or drag to set where playback and recording start · Ctrl + drag: loop region\n\
-Alt: ignore the snap while placing or moving\n\
+Slice: cuts on the finest lines you see, so zoom in to cut smaller · drag down: cut several tracks\n\
+Alt: ignore the snap while placing, moving or cutting\n\
 Home: back to the start · Shift+0: centre on the song position · Shift+4: show the whole song" => {
             "Herramientas: P dibujar · E seleccionar · C cortar · T silenciar · D borrar\n\
 Clic izquierdo: coloca el patrón elegido · arrastra un clip para moverlo, sus bordes para cambiar el largo\n\
@@ -351,7 +352,8 @@ Supr: borra la selección · Ctrl+D: la duplica · Alt+M: la silencia\n\
 Ctrl + rueda: zoom en el cursor · Re Pág / Av Pág: zoom\n\
 Arrastrar con botón central: mueve la vista · rueda: pistas · Shift + rueda: tiempo\n\
 Regla: clic o arrastra para elegir dónde empieza la reproducción y la grabación · Ctrl + arrastrar: bucle\n\
-Alt: ignora el ajuste al colocar o mover\n\
+Cortar: corta en las líneas más finas que ves, acerca el zoom para cortar más pequeño · arrastrar hacia abajo: corta varias pistas\n\
+Alt: ignora el ajuste al colocar, mover o cortar\n\
 Inicio: vuelve al principio · Shift+0: centra en la posición · Shift+4: muestra toda la canción"
         }
         _ => return None,

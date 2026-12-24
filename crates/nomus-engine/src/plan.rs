@@ -122,7 +122,7 @@ fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
         let ClipSource::Automation { target, points } = &clip.source else {
             continue;
         };
-        let start = u64::from(clip.start) * u64::from(TICKS_PER_STEP);
+        let start = clip.start_tick();
         if start >= to {
             continue;
         }
@@ -146,7 +146,7 @@ fn song_automation(project: &Project, from: u64, to: u64) -> Vec<PlanLane> {
             }
             AutomationTarget::MixerVolume(_) | AutomationTarget::PluginParam { .. } => continue,
         };
-        let len = u64::from(clip.length) * u64::from(TICKS_PER_STEP);
+        let len = clip.length_ticks();
         let pts = points
             .iter()
             .filter(|p| u64::from(p.tick) < len)
@@ -238,7 +238,7 @@ fn song_params(project: &Project, from: u64, to: u64) -> Vec<PlanParam> {
         else {
             continue;
         };
-        let start = u64::from(clip.start) * u64::from(TICKS_PER_STEP);
+        let start = clip.start_tick();
         if start >= to {
             continue;
         }
@@ -251,7 +251,7 @@ fn song_params(project: &Project, from: u64, to: u64) -> Vec<PlanParam> {
             }
             PluginOwner::Slot { .. } => continue,
         };
-        let len = u64::from(clip.length) * u64::from(TICKS_PER_STEP);
+        let len = clip.length_ticks();
         let pts = points
             .iter()
             .filter(|p| u64::from(p.tick) < len)
@@ -380,17 +380,18 @@ pub struct PlanChannel {
     pub notes: Vec<PlanNote>,
     /// Mixer track the channel feeds (`0` = master).
     pub insert: u8,
-    /// `Some` for an audio clip: the sample starts this many frames in (the clip began
-    /// before the plan does) and each note's length gates it, so a clip stops at its
-    /// right edge.
-    pub clip_offset: Option<u32>,
-    /// Fade envelope of an audio clip (all zero for everything else).
-    pub clip_fade: ClipFade,
+    /// Audio clips only (empty for everything else): what each note plays, one entry per
+    /// note. A note's length gates its clip, so a clip stops at its right edge.
+    pub clips: Vec<PlanClip>,
 }
 
-/// The fades of an audio clip, in ticks, as the engine needs them to shape the sound.
+/// One audio clip on a channel: where it starts in its file and its fades, in ticks, as
+/// the engine needs them to shape the sound.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ClipFade {
+pub struct PlanClip {
+    /// The sample starts this many frames in (the clip is trimmed, or began before the
+    /// plan does).
+    pub offset: u32,
     /// How far into the clip its note starts (the clip began before the plan does).
     pub into: u32,
     /// The whole clip's length.
@@ -649,8 +650,7 @@ impl RenderPlan {
                     steps,
                     notes,
                     insert: ch.insert.min(MIXER_INSERTS),
-                    clip_offset: None,
-                    clip_fade: ClipFade::default(),
+                    clips: Vec::new(),
                 }
             })
             .collect();
@@ -694,13 +694,24 @@ fn channel_base(
 /// Key of an audio clip's note (unused by the sampler, kept for readability).
 const STEP_KEY_CLIP: u8 = 60;
 
+/// A channel that plays audio clips one after the other: same Playlist track, file and
+/// gain.
+struct ClipLane<'a> {
+    channel: usize,
+    track: u16,
+    gain: i16,
+    path: &'a str,
+    /// First free song tick.
+    end: u64,
+}
+
 /// Longest song the engine plays, in steps (the plan length is a `u16`).
 pub const MAX_SONG_STEPS: u32 = u16::MAX as u32;
 
 impl RenderPlan {
     /// Compiles the Playlist into one flat plan: every pattern clip is unrolled into the
-    /// channels' step and note lists, and every audio clip becomes an extra one-shot
-    /// sampler channel. The plan covers the loop region if one is set, otherwise the
+    /// channels' step and note lists, and audio clips become extra one-shot
+    /// sampler channels (clips of one file that follow each other on a track share one). The plan covers the loop region if one is set, otherwise the
     /// whole song, so the engine plays a song exactly like a (long) pattern.
     ///
     /// Overlapping clips on the same channel merge (louder step wins). Notes are cut at
@@ -741,11 +752,11 @@ impl RenderPlan {
                     steps: vec![0.0; len as usize],
                     notes: Vec::new(),
                     insert: ch.insert.min(MIXER_INSERTS),
-                    clip_offset: None,
-                    clip_fade: ClipFade::default(),
+                    clips: Vec::new(),
                 }
             })
             .collect();
+        let mut lanes: Vec<ClipLane> = Vec::new();
         for clip in &project.playlist.clips {
             if clip.end() <= from || clip.start >= to || !project.playlist.clip_audible(clip) {
                 continue;
@@ -801,39 +812,66 @@ impl RenderPlan {
                 }
                 nomus_core::ClipSource::Automation { .. } => {}
                 nomus_core::ClipSource::Audio { path } => {
-                    if channels.len() >= MAX_CHANNELS {
+                    let start = clip.start_tick().max(tick(from));
+                    let end = clip.end_tick().min(tick(to));
+                    if end <= start {
                         continue;
                     }
+                    let into = start - clip.start_tick();
                     let sample = samples(path);
-                    let start = clip.start.max(from);
                     // Frames of the file before the plan starts: the clip's own offset
                     // into the file plus what already played of the clip.
                     let offset = sample.as_ref().map_or(0, |s| {
-                        let steps = start - clip.start + clip.offset;
-                        let seconds = f64::from(steps) * 15.0 / f64::from(project.bpm.max(1.0));
+                        let steps = (into + clip.offset_ticks()) as f64 / f64::from(TICKS_PER_STEP);
+                        let seconds = steps * 15.0 / f64::from(project.bpm.max(1.0));
                         (seconds * f64::from(s.sample_rate)) as u32
                     });
-                    let end = clip.end().min(to);
+                    let note = PlanNote {
+                        start: (start - tick(from)) as u32,
+                        length: (end - start) as u32,
+                        key: STEP_KEY_CLIP,
+                        velocity: 1.0,
+                    };
+                    let part = PlanClip {
+                        offset,
+                        into: into as u32,
+                        total: clip.length_ticks() as u32,
+                        fade_in: clip.fade_in,
+                        fade_out: clip.fade_out,
+                    };
+                    // The pieces of a cut-up clip follow each other, so they share one
+                    // channel: a song can hold far more pieces than channels.
+                    if let Some(lane) = lanes.iter_mut().find(|l| {
+                        l.end <= start
+                            && l.track == clip.track
+                            && l.gain == clip.gain
+                            && l.path == path
+                    }) {
+                        lane.end = end;
+                        let ch = &mut channels[lane.channel];
+                        ch.notes.push(note);
+                        ch.clips.push(part);
+                        continue;
+                    }
+                    if channels.len() >= MAX_CHANNELS {
+                        continue;
+                    }
+                    lanes.push(ClipLane {
+                        channel: channels.len(),
+                        track: clip.track,
+                        gain: clip.gain,
+                        path,
+                        end,
+                    });
                     let gain = clip.gain_linear();
                     channels.push(PlanChannel {
                         voice: PlanVoice::Sampler(sample),
                         gain_l: gain,
                         gain_r: gain,
                         steps: vec![0.0; len as usize],
-                        notes: vec![PlanNote {
-                            start: ((start - from) * TICKS_PER_STEP),
-                            length: ((end - start) * TICKS_PER_STEP).max(1),
-                            key: STEP_KEY_CLIP,
-                            velocity: 1.0,
-                        }],
+                        notes: vec![note],
                         insert: project.playlist.track(clip.track).insert.min(MIXER_INSERTS),
-                        clip_offset: Some(offset),
-                        clip_fade: ClipFade {
-                            into: (start - clip.start) * TICKS_PER_STEP,
-                            total: clip.length * TICKS_PER_STEP,
-                            fade_in: clip.fade_in,
-                            fade_out: clip.fade_out,
-                        },
+                        clips: vec![part],
                     });
                 }
             }
