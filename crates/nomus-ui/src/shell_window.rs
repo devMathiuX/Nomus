@@ -80,8 +80,7 @@ impl Shell {
         ui.data_mut(|d| d.insert_temp(id, height));
 
         // The buttons reach the window's corner, past the bar's margins.
-        let painter_clip = ui.clip_rect().union(bar);
-        ui.set_clip_rect(painter_clip);
+        ui.set_clip_rect(ui.clip_rect().union(bar));
         let maximized = is_maximized(ui);
         for (k, button) in [
             WindowButton::Minimize,
@@ -158,7 +157,7 @@ impl Shell {
         if r.clicked() {
             match button {
                 WindowButton::Minimize => {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true))
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
                 }
                 WindowButton::Maximize => toggle_maximized(ui),
                 WindowButton::Close => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
