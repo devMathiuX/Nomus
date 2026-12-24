@@ -43,22 +43,46 @@ function Btn($f) { [U]::mouse_event($f, 0, 0, 0, [UIntPtr]::Zero) }
 function Click([int]$x, [int]$y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 400; Btn 2; Start-Sleep -m 60; Btn 4 }
 function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
   [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 500; Btn 2; Start-Sleep -m 150
-  1..10 | % { [U]::SetCursorPos([int]($x + $dx * $_ / 10), [int]($y + $dy * $_ / 10)) | Out-Null; Start-Sleep -m 60 }
+  1..10 | % { [U]::SetCursorPos([int]($x + $dx * $_ / 10), [int]($y + $dy * $_ / 10)) | Out-Null; Start-Sleep -m 200 }
   Btn 4
 }
 "screen: $([System.Windows.Forms.SystemInformation]::VirtualScreen)  title: $($p.MainWindowTitle)"
 "window icons: big=$([U]::SendMessage($h, 0x7F, [IntPtr]1, [IntPtr]0)) small=$([U]::SendMessage($h, 0x7F, [IntPtr]0, [IntPtr]0))"
 [U]::SetForegroundWindow($h) | Out-Null; Say "start"; Shot "1-start"
-$r = Rect; Drag ($r.L + 850) ($r.T + 22) -20 25; Say "bar drag -20,+25"
+$r = Rect; Drag ($r.L + 850) ($r.T + 22) 200 150; Say "bar drag 200,150"
 $r = Rect; Drag ($r.L + 3) ($r.T + 300) 80 0; Say "left edge +80"
 $r = Rect; Drag ($r.R - 3) ($r.T + 3) -60 30; Say "NE corner -60,+30"
 $r = Rect; Drag ($r.L + 400) ($r.B - 3) 0 -50; Say "bottom edge -50"
 Shot "2-resized"
 $r = Rect; Click ($r.R - 69) ($r.T + 22); Say "maximize"; $r = Rect; [U]::SetCursorPos($r.R - 25, 22) | Out-Null; Start-Sleep 1; Shot "3-maximized"
-Click ([System.Windows.Forms.SystemInformation]::VirtualScreen.Width - 69) 20; Say "restore"
+Click (1920 - 69) 20; Say "restore"
 $r = Rect; Click ($r.L + 640) ($r.T + 22); Start-Sleep -m 40; Btn 2; Btn 4; Say "double click"
 [U]::ShowWindow($h, 9) | Out-Null; Say "restored"
 $r = Rect; Click ($r.R - 115) ($r.T + 22); Say "minimize"; Shot "4-taskbar"
 [U]::ShowWindow($h, 9) | Out-Null; Say "back"
 $r = Rect; Click ($r.R - 23) ($r.T + 22); Start-Sleep 3; "closed: $($p.HasExited)"
 Get-Content out\err.txt, out\log.txt | Select-Object -Last 15
+
+function Bar($n) {
+  $i = New-Object System.Drawing.Bitmap 900, 60
+  $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(500, 1020, 0, 0, $i.Size); $i.Save("$pwd\out\bar-$n.png")
+}
+function Try($n, $exe) {
+  $q = Start-Process $exe -PassThru; Start-Sleep 10; $q.Refresh(); $w = $q.MainWindowHandle
+  foreach ($k in 0, 1, 2) {
+    $ic = [U]::SendMessage($w, 0x7F, [IntPtr]$k, [IntPtr]0)
+    "$n icon $k = $ic"
+    if ($ic -ne 0) { try { [System.Drawing.Icon]::FromHandle($ic).ToBitmap().Save("$pwd\out\hicon-$n-$k.png") } catch { "  bad: $_" } }
+  }
+  Bar $n; $q.CloseMainWindow() | Out-Null; Start-Sleep 2; if (!$q.HasExited) { $q.Kill() }
+}
+Try "installed" "$dir\nomus.exe"
+mkdir C:\other | Out-Null; Copy-Item "$dir\nomus.exe" C:\other\nomus2.exe
+Try "copy" "C:\other\nomus2.exe"
+Invoke-WebRequest https://github.com/devMathiuX/Nomus/releases/download/v0.4.0/nomus-0.4.0-windows-x86_64.zip -OutFile old.zip
+Expand-Archive old.zip C:\old; $old = (Get-ChildItem C:\old -Recurse -Filter nomus.exe)[0].FullName
+Try "old" $old
+Stop-Process -Name explorer -Force; Start-Sleep 12
+Try "installed-after-explorer" "$dir\nomus.exe"
+Try "copy-after-explorer" "C:\other\nomus2.exe"
+Shot "5-desktop"
