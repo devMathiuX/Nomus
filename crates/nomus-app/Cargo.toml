@@ -35,6 +35,12 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [target.'cfg(windows)'.dependencies]
 self-replace = "1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_WindowsAndMessaging",
+] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

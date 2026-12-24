@@ -10,6 +10,8 @@ mod plugins;
 mod session;
 mod update;
 mod updater;
+#[cfg(windows)]
+mod window_icon;
 
 use std::path::{Path, PathBuf};
 
@@ -478,10 +480,15 @@ fn main() -> Result<()> {
         .init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting Nomus");
 
-    let icon = egui::IconData {
-        rgba: nomus_ui::logo::icon_rgba(64),
-        width: 64,
-        height: 64,
+    // On Windows `window_icon` sets it; an empty icon keeps eframe from replacing that.
+    let icon = if cfg!(windows) {
+        egui::IconData::default()
+    } else {
+        egui::IconData {
+            rgba: nomus_ui::logo::icon_rgba(64),
+            width: 64,
+            height: 64,
+        }
     };
     // On Windows the top bar is also the title bar. Elsewhere the system draws the frame;
     // NOMUS_OWN_FRAME=1 turns ours on there, to work on it without a Windows machine.
@@ -501,6 +508,8 @@ fn main() -> Result<()> {
         "Nomus",
         options,
         Box::new(move |cc| {
+            #[cfg(windows)]
+            window_icon::set(cc);
             let (audio, mut engine) = match AudioOutput::start() {
                 Ok((audio, handle)) => (Some(audio), Some(handle)),
                 Err(e) => {

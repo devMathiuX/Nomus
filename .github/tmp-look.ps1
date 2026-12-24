@@ -79,9 +79,6 @@ function Probe($n, $exe) {
 Probe "installed" "$dir\nomus.exe"
 mkdir C:\other | Out-Null; Copy-Item "$dir\nomus.exe" C:\other\nomus2.exe
 Probe "copy" "C:\other\nomus2.exe"
-Invoke-WebRequest https://github.com/devMathiuX/Nomus/releases/download/v0.4.0/nomus-0.4.0-windows-x86_64.zip -OutFile old.zip
-Expand-Archive old.zip C:\old; $old = (Get-ChildItem C:\old -Recurse -Filter nomus.exe)[0].FullName
-Probe "old" $old
 Stop-Process -Name explorer -Force; Start-Sleep 12
 Probe "installed-after-explorer" "$dir\nomus.exe"
 Probe "copy-after-explorer" "C:\other\nomus2.exe"
