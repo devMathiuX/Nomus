@@ -127,6 +127,11 @@ impl Session {
         self.write("settings.txt", text, "settings");
     }
 
+    /// Where the plugin list of the last scan is kept.
+    pub fn plugin_list_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("plugins.txt"))
+    }
+
     fn lock_path(&self) -> Option<PathBuf> {
         self.dir.as_ref().map(|d| d.join("session.lock"))
     }

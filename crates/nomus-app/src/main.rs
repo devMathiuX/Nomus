@@ -518,7 +518,9 @@ fn main() -> Result<()> {
             shell.load_settings(&cc.egui_ctx, session.settings().as_deref());
             shell.set_sample_backend(Box::new(Samples { sample_rate }), sample_root());
             shell.set_sample_places(sample_places(session.recordings_dir()));
-            shell.set_plugin_backend(Box::new(plugins::ClapBackend::default()));
+            shell.set_plugin_backend(Box::new(plugins::ClapBackend::new(
+                session.plugin_list_path(),
+            )));
             // A project given on the command line (double-click on a .nomus file) wins
             // over crash recovery.
             let opened = std::env::args_os()

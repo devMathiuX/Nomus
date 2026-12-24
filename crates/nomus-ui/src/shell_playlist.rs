@@ -15,6 +15,7 @@ use nomus_core::{Clip, ClipSource, Command, PLAYLIST_TRACKS, PlaylistTrack, TICK
 use nomus_engine::RenderPlan;
 
 use super::Shell;
+use super::mixer::{color_swatches, color32, insert_choices, insert_name};
 use super::view::{ViewNav, ZoomRange};
 use super::widgets::{self, Glyph};
 use crate::i18n::tr;
@@ -158,6 +159,8 @@ pub(super) struct PlaylistState {
     /// Selected clips (by value: clip lists are re-sorted after every edit).
     selected: Vec<Clip>,
     drag: Option<Drag>,
+    /// Open track header menu: track, position, and the name being typed.
+    track_menu: Option<(u16, Pos2, String)>,
     /// Song position marker in steps (fractional: it moves freely). Playback starts
     /// here; recording starts at the step it is in. Click or drag the ruler.
     pub marker: f64,
@@ -186,6 +189,7 @@ impl Default for PlaylistState {
             erase: None,
             inspect: None,
             drag: None,
+            track_menu: None,
             marker: 0.0,
             play_from: 0,
             record_track: None,
@@ -1279,6 +1283,16 @@ impl Shell {
                 }
             }
         }
+        self.track_menu(ui);
+        if resp.secondary_clicked()
+            && let Some(q) = pointer
+            && in_header(q)
+            && !in_ruler(q)
+        {
+            let name = self.project.playlist.track(track_at(q)).name;
+            self.playlist.track_menu = Some((track_at(q), q + o, name));
+            ui.ctx().request_repaint();
+        }
         let clicked = resp.clicked().then_some(pointer).flatten();
         if let Some(q) = clicked
             && in_ruler(q)
@@ -1562,7 +1576,7 @@ impl Shell {
                 } else if solo.expand(2.0).contains(q) {
                     tr("Solo track (only soloed tracks are heard)")
                 } else {
-                    tr("Record onto this track")
+                    tr("Click: record onto this track · right-click: name, colour, mixer insert")
                 })
             } else {
                 None
@@ -1588,6 +1602,77 @@ impl Shell {
         }
     }
 
+    /// The menu of a track header: name, colour, and the mixer insert its audio feeds.
+    fn track_menu(&mut self, ui: &Ui) {
+        let Some((t, pos, mut name)) = self.playlist.track_menu.take() else {
+            return;
+        };
+        let p = self.palette;
+        let mut settings = self.project.playlist.track(t);
+        let before = settings.clone();
+        let mut open = true;
+        egui::Popup::new(
+            egui::Id::unique("track-menu"),
+            ui.ctx().clone(),
+            pos,
+            ui.layer_id(),
+        )
+        .kind(egui::PopupKind::Menu)
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text(format!("{} {}", tr("Track"), t + 1))
+                    .desired_width(150.0),
+            );
+            if r.lost_focus() {
+                name.trim().clone_into(&mut settings.name);
+                if ui.input(|i| i.key_pressed(Key::Enter)) {
+                    ui.close();
+                }
+            }
+            ui.add_space(4.0);
+            if color_swatches(ui, &p, &mut settings.color) {
+                ui.close();
+            }
+            ui.separator();
+            let to = insert_name(&self.project, settings.insert);
+            ui.menu_button(format!("{}: {to}", tr("Audio goes to")), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        if let Some(i) = insert_choices(ui, &self.project, settings.insert) {
+                            settings.insert = i;
+                        }
+                    });
+            });
+        });
+        if open {
+            self.playlist.track_menu = Some((t, pos, name));
+        } else if settings.name == before.name {
+            // Closed by a click elsewhere: keep what was typed.
+            name.trim().clone_into(&mut settings.name);
+        }
+        if settings != before {
+            self.edit(Command::SetPlaylistTrack { track: t, settings });
+        }
+    }
+
+    /// Colour of Playlist track `t`: its own, or that of the insert its audio feeds.
+    fn track_color(&self, t: u16) -> Option<Color32> {
+        let settings = self.project.playlist.track(t);
+        let insert = self
+            .project
+            .mixer
+            .track(settings.insert)
+            .filter(|_| settings.insert > 0);
+        settings
+            .color
+            .or_else(|| insert.and_then(|i| i.color))
+            .map(color32)
+    }
+
     /// The sticky column of track headers.
     fn paint_track_headers(&self, ui: &Ui, viewport: Rect, o: egui::Vec2, hover: Option<Pos2>) {
         let p = self.palette;
@@ -1609,6 +1694,11 @@ impl Shell {
             let settings: PlaylistTrack = self.project.playlist.track(t);
             let audible = self.project.playlist.track_audible(t);
             painter.rect_filled(r.translate(o), CornerRadius::ZERO, p.bg_raised);
+            if let Some(c) = self.track_color(t) {
+                let bar = Rect::from_min_size(r.min, vec2(5.0, r.height()));
+                painter.rect_filled(r.translate(o), CornerRadius::ZERO, c.gamma_multiply(0.18));
+                painter.rect_filled(bar.translate(o), CornerRadius::ZERO, c);
+            }
             if armed {
                 // A red bar on the left instead of tinting the whole header.
                 painter.rect_filled(
@@ -1634,6 +1724,15 @@ impl Shell {
                 },
             );
             let [mute, solo, arm] = header_buttons(viewport.min.x, t);
+            if settings.insert > 0 {
+                painter.text(
+                    solo.right_center() + vec2(8.0, 0.0) + o,
+                    Align2::LEFT_CENTER,
+                    format!("> {}", settings.insert),
+                    FontId::monospace(10.0),
+                    p.text_muted,
+                );
+            }
             for (rect, label, on, color) in [
                 (mute, "M", settings.mute, p.state_warn),
                 (solo, "S", settings.solo, p.state_play),
@@ -1692,7 +1791,7 @@ impl Shell {
                 (col, pat.map(|x| x.name.clone()).unwrap_or_default())
             }
             ClipSource::Audio { path } => (
-                p.accent_ion,
+                self.track_color(c.track).unwrap_or(p.accent_ion),
                 std::path::Path::new(path)
                     .file_name()
                     .map(|f| f.to_string_lossy().into_owned())

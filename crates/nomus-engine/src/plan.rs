@@ -23,6 +23,8 @@ pub struct PlanTrack {
     /// Slots holding a CLAP effect plugin (their `effects` entry is `None`). The engine
     /// runs the plugin installed with [`crate::EngineCommand::SetFxPlugin`].
     pub plugins: [bool; FX_SLOTS],
+    /// How much of each slot's effect is heard, `0.0` (switched off) `..=1.0`.
+    pub wet: [f32; FX_SLOTS],
     /// Sidechain key of each slot: a lower-numbered insert whose signal (after its
     /// effects, before its fader) drives that slot's compressor.
     pub keys: [Option<u8>; FX_SLOTS],
@@ -38,6 +40,7 @@ impl Default for PlanTrack {
             gain_r: 1.0,
             effects: [None; FX_SLOTS],
             plugins: [false; FX_SLOTS],
+            wet: [1.0; FX_SLOTS],
             keys: [None; FX_SLOTS],
             sends: [None; MAX_SENDS],
         }
@@ -302,6 +305,13 @@ fn plan_mixer(project: &Project) -> PlanMixer {
         for (slot, e) in t.effects.iter().enumerate() {
             out.effects[slot] = e.as_ref().and_then(|e| effect_params(e, project.bpm));
             out.plugins[slot] = e.as_ref().is_some_and(Effect::is_plugin);
+            out.wet[slot] = if t.slot_active(slot) {
+                t.slots[slot].mix
+            } else if e.is_some() {
+                0.0
+            } else {
+                1.0
+            };
             // Keys must already be mixed when this track runs: lower inserts only.
             out.keys[slot] = match e {
                 Some(Effect::Compressor {
@@ -816,7 +826,7 @@ impl RenderPlan {
                             key: STEP_KEY_CLIP,
                             velocity: 1.0,
                         }],
-                        insert: 0,
+                        insert: project.playlist.track(clip.track).insert.min(MIXER_INSERTS),
                         clip_offset: Some(offset),
                         clip_fade: ClipFade {
                             into: (start - clip.start) * TICKS_PER_STEP,

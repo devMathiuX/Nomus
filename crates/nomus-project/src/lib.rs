@@ -24,7 +24,9 @@ pub const EXTENSION: &str = "nomus";
 /// * 3: patterns carry piano-roll `notes` (absent in older files, which read as empty).
 /// * 4: the project carries a `playlist` (absent in older files, which read as empty).
 /// * 5: the project carries a `mixer` and channels an `insert` (defaults for older files).
-pub const FORMAT_VERSION: u32 = 5;
+/// * 6: ten effect slots per mixer track (older files have four, the rest read as empty),
+///   slot switches and mixes, colours, and mixer routing of Playlist tracks.
+pub const FORMAT_VERSION: u32 = 6;
 
 /// Upper bound on the size of a project file we are willing to parse (64 MiB).
 pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -145,9 +147,10 @@ pub fn migrate(version: u32, text: &str) -> Result<String, ProjectError> {
         text = match version {
             1 => v1_to_v2(&text),
             // v2 -> v3 added `Pattern::notes`, v3 -> v4 `Project::playlist`, v4 -> v5
-            // `Project::mixer` and `Channel::insert`; all have serde defaults, so the text
-            // parses unchanged.
-            2..=4 => text,
+            // `Project::mixer` and `Channel::insert`, v5 -> v6 more effect slots and mixer
+            // and Playlist track settings; all have serde defaults, so the text parses
+            // unchanged.
+            2..=5 => text,
             _ => unreachable!("every version below FORMAT_VERSION has a step"),
         };
         version += 1;
@@ -295,6 +298,11 @@ fn validate(mut p: Project) -> Result<Project, ProjectError> {
     for c in &mut p.channels {
         if c.insert > nomus_core::MIXER_INSERTS {
             c.insert = 0;
+        }
+    }
+    for t in &mut p.playlist.tracks {
+        if t.insert > nomus_core::MIXER_INSERTS {
+            t.insert = 0;
         }
     }
     let pattern_ids: Vec<_> = p.patterns.iter().map(|x| x.id).collect();

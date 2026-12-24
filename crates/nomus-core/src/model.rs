@@ -255,7 +255,7 @@ impl Channel {
 pub const MIXER_INSERTS: u8 = 16;
 
 /// Effect slots per mixer track.
-pub const FX_SLOTS: usize = 4;
+pub const FX_SLOTS: usize = 10;
 
 /// An effect slot's content and settings, as stored in the project: a built-in effect or
 /// a CLAP effect plugin.
@@ -424,11 +424,73 @@ pub struct TrackSend {
     pub level: f32,
 }
 
+/// Settings of an effect slot that apply to whatever effect it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SlotSettings {
+    /// A switched-off effect stays in its slot, with its settings, but the signal passes
+    /// it by.
+    pub off: bool,
+    /// How much of the effect is heard: `0.0` = the signal as it came in, `1.0` = only
+    /// the effect's output.
+    pub mix: f32,
+    /// Identifies a plugin within its track while it moves between slots, so the running
+    /// plugin follows it (`0` for built-in effects and empty slots).
+    pub uid: u32,
+}
+
+impl Default for SlotSettings {
+    fn default() -> Self {
+        Self {
+            off: false,
+            mix: 1.0,
+            uid: 0,
+        }
+    }
+}
+
+/// Reads an array that may have been saved with fewer entries (older projects had fewer
+/// effect slots): the missing ones are defaults.
+fn padded_array<'de, D, T, const N: usize>(d: D) -> Result<[T; N], D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    struct Padded<T, const N: usize>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default, const N: usize> serde::de::Visitor<'de> for Padded<T, N> {
+        type Value = [T; N];
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "at most {N} entries")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = std::array::from_fn(|_| T::default());
+            for slot in &mut out {
+                let Some(v) = seq.next_element()? else { break };
+                *slot = v;
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_tuple(N, Padded(std::marker::PhantomData))
+}
+
+fn default_slots(slots: &[SlotSettings; FX_SLOTS]) -> bool {
+    slots.iter().all(|s| *s == SlotSettings::default())
+}
+
 /// One mixer strip (an insert or the master).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixerTrack {
     /// Display name.
     pub name: String,
+    /// Tag colour (`None` = the theme's neutral strip).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
     /// Linear gain, `0.0..=1.25`.
     pub volume: f32,
     /// Stereo balance, `-1.0..=1.0`.
@@ -438,7 +500,18 @@ pub struct MixerTrack {
     /// When any insert is soloed, only soloed inserts are heard (master unaffected).
     pub solo: bool,
     /// Effect slots, processed in order (`None` = empty).
+    #[serde(deserialize_with = "padded_array")]
     pub effects: [Option<Effect>; FX_SLOTS],
+    /// On/off switch and mix of each slot.
+    #[serde(
+        default,
+        deserialize_with = "padded_array",
+        skip_serializing_if = "default_slots"
+    )]
+    pub slots: [SlotSettings; FX_SLOTS],
+    /// Switches the whole effect chain off without touching its slots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fx_off: bool,
     /// Sends to buses (at most [`MAX_SENDS`], one per destination).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sends: Vec<TrackSend>,
@@ -449,13 +522,65 @@ impl MixerTrack {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            color: None,
             volume: 1.0,
             pan: 0.0,
             mute: false,
             solo: false,
             effects: [const { None }; FX_SLOTS],
+            slots: [SlotSettings::default(); FX_SLOTS],
+            fx_off: false,
             sends: Vec::new(),
         }
+    }
+
+    /// Puts `effect` in `slot` (or empties it), switched on and fully mixed. Slots out of
+    /// range are ignored.
+    pub fn set_effect(&mut self, slot: usize, effect: Option<Effect>) {
+        if slot >= FX_SLOTS {
+            return;
+        }
+        let uid = if effect.as_ref().is_some_and(Effect::is_plugin) {
+            self.free_uid()
+        } else {
+            0
+        };
+        self.effects[slot] = effect;
+        self.slots[slot] = SlotSettings {
+            uid,
+            ..SlotSettings::default()
+        };
+    }
+
+    /// The first empty slot.
+    pub fn free_slot(&self) -> Option<usize> {
+        self.effects.iter().position(Option::is_none)
+    }
+
+    /// Moves the effect in slot `from` to slot `to`; the slots in between shift by one.
+    pub(crate) fn move_effect(&mut self, from: usize, to: usize) {
+        let (lo, hi) = (from.min(to), from.max(to));
+        if from < to {
+            self.effects[lo..=hi].rotate_left(1);
+            self.slots[lo..=hi].rotate_left(1);
+        } else {
+            self.effects[lo..=hi].rotate_right(1);
+            self.slots[lo..=hi].rotate_right(1);
+        }
+    }
+
+    /// Whether the effect in `slot` is heard: present, switched on, chain not bypassed.
+    pub fn slot_active(&self, slot: usize) -> bool {
+        !self.fx_off && self.effects.get(slot).is_some_and(Option::is_some) && !self.slots[slot].off
+    }
+
+    fn free_uid(&self) -> u32 {
+        self.slots
+            .iter()
+            .map(|s| s.uid)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
     }
 
     /// Clamps numbers and sanitizes effects.
@@ -473,6 +598,27 @@ impl MixerTrack {
         };
         for e in self.effects.iter_mut().flatten() {
             *e = e.clone().sanitized();
+        }
+        for slot in 0..FX_SLOTS {
+            let s = self.slots[slot];
+            self.slots[slot] = match &self.effects[slot] {
+                None => SlotSettings::default(),
+                Some(e) => SlotSettings {
+                    off: s.off,
+                    mix: if s.mix.is_finite() {
+                        s.mix.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                    uid: if !e.is_plugin() {
+                        0
+                    } else if s.uid == 0 || self.slots[..slot].iter().any(|o| o.uid == s.uid) {
+                        self.free_uid()
+                    } else {
+                        s.uid
+                    },
+                },
+            };
         }
         let mut seen = Vec::with_capacity(MAX_SENDS);
         self.sends.retain(|s| {
@@ -790,6 +936,23 @@ fn is_zero_i16(v: &i16) -> bool {
 }
 
 impl Clip {
+    /// Follows an effect that moved between slots of mixer track `track`: automation of
+    /// a plugin in slot `s` now drives slot `new_slot(s)`.
+    pub(crate) fn remap_slot(&mut self, track: u8, new_slot: impl Fn(u8) -> u8) {
+        if let ClipSource::Automation {
+            target:
+                AutomationTarget::PluginParam {
+                    owner: PluginOwner::Slot { track: t, slot },
+                    ..
+                },
+            ..
+        } = &mut self.source
+            && *t == track
+        {
+            *slot = new_slot(*slot);
+        }
+    }
+
     /// A clip with no offset, fades, gain change or mute.
     pub fn new(track: u16, start: u32, length: u32, source: ClipSource) -> Self {
         Self {
@@ -848,6 +1011,12 @@ pub struct PlaylistTrack {
     pub mute: bool,
     /// When any track is soloed, only soloed tracks are heard.
     pub solo: bool,
+    /// Tag colour (`None` = none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Color>,
+    /// Mixer insert the track's audio clips feed (`0` = master). Pattern clips go where
+    /// their channels do.
+    pub insert: u8,
 }
 
 /// The song arrangement.

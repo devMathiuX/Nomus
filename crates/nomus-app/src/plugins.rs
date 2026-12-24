@@ -2,7 +2,7 @@
 //! channels.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nomus_plugins::vst3::{self, Vst3Plugin};
@@ -79,9 +79,59 @@ pub struct ClapBackend {
     /// Live instances by the tag of their engine voice.
     instances: HashMap<u64, Instance>,
     next_tag: u64,
+    /// File that remembers the last scan's plugins.
+    list_path: Option<PathBuf>,
+}
+
+/// One line per plugin: kind, id, name, vendor and bundle path, separated by tabs.
+fn list_line(l: &PluginListing, bundle: &Path) -> Option<String> {
+    let kind = match (l.instrument, l.effect) {
+        (true, _) => "instrument",
+        (_, true) => "effect",
+        _ => "other",
+    };
+    let fields = [kind, &l.id, &l.name, &l.vendor, bundle.to_str()?];
+    // A name with a tab or line break would not read back: that plugin needs a rescan.
+    let clean = fields.iter().all(|f| !f.contains(['\t', '\n', '\r']));
+    clean.then(|| fields.join("\t"))
+}
+
+fn parse_list_line(line: &str) -> Option<(PluginListing, PathBuf)> {
+    let [kind, id, name, vendor, bundle] = line.split('\t').collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let listing = PluginListing {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        vendor: vendor.to_owned(),
+        instrument: kind == "instrument",
+        effect: kind == "effect",
+    };
+    Some((listing, PathBuf::from(bundle)))
 }
 
 impl ClapBackend {
+    /// A backend that remembers its scans in `list_path`.
+    pub fn new(list_path: Option<PathBuf>) -> Self {
+        Self {
+            list_path,
+            ..Self::default()
+        }
+    }
+
+    fn remember(&self, list: &[PluginListing]) {
+        let Some(path) = &self.list_path else {
+            return;
+        };
+        let lines: Vec<String> = list
+            .iter()
+            .filter_map(|l| list_line(l, self.known.get(&l.id)?))
+            .collect();
+        if let Err(e) = std::fs::write(path, lines.join("\n")) {
+            tracing::warn!(error = %e, "could not save the plugin list");
+        }
+    }
+
     fn module(&mut self, bundle: &PathBuf) -> Result<vst3::Module, String> {
         if let Some(m) = self.modules.get(bundle) {
             return Ok(m.clone());
@@ -155,12 +205,26 @@ impl PluginBackend for ClapBackend {
         }
         out.sort_by_key(|l| l.name.to_lowercase());
         self.scanned = true;
+        self.remember(&out);
         tracing::info!(
             plugins = out.len(),
             ms = started.elapsed().as_millis(),
             "plugin scan finished"
         );
         out
+    }
+
+    fn remembered(&mut self) -> Option<Vec<PluginListing>> {
+        let text = std::fs::read_to_string(self.list_path.as_ref()?).ok()?;
+        let mut out = Vec::new();
+        for (listing, bundle) in text.lines().filter_map(parse_list_line) {
+            // Uninstalled since then.
+            if bundle.exists() {
+                self.known.insert(listing.id.clone(), bundle);
+                out.push(listing);
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     fn instantiate(
@@ -276,5 +340,30 @@ impl PluginBackend for ClapBackend {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_list_lines_round_trip() {
+        let mut l = PluginListing {
+            id: "vst3:0123".into(),
+            name: "Auto-Tune Pro".into(),
+            vendor: String::new(),
+            instrument: false,
+            effect: true,
+        };
+        let bundle = Path::new("/plugins/Auto-Tune Pro.vst3");
+        let line = list_line(&l, bundle).unwrap();
+        assert_eq!(
+            parse_list_line(&line),
+            Some((l.clone(), bundle.to_path_buf()))
+        );
+        l.name = "Broken\tname".into();
+        assert_eq!(list_line(&l, bundle), None);
+        assert_eq!(parse_list_line("effect\tid"), None);
     }
 }

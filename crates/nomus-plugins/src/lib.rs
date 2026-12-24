@@ -69,9 +69,9 @@ impl PluginProcessor {
 pub enum PluginKind {
     /// Generates audio from notes (`instrument`).
     Instrument,
-    /// Processes audio (`audio-effect`).
+    /// Processes audio (`audio-effect`, `analyzer`).
     Effect,
-    /// Anything else (note effects, analyzers, utilities).
+    /// Anything else (note effects, utilities).
     Other,
 }
 
@@ -223,7 +223,10 @@ pub fn describe(entry: &PluginEntry, bundle: &Path) -> Vec<PluginInfo> {
                 .collect();
             let kind = if features.iter().any(|f| f == "instrument") {
                 PluginKind::Instrument
-            } else if features.iter().any(|f| f == "audio-effect") {
+            } else if features
+                .iter()
+                .any(|f| f == "audio-effect" || f == "analyzer")
+            {
                 PluginKind::Effect
             } else {
                 PluginKind::Other
