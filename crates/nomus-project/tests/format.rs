@@ -163,7 +163,7 @@ fn v2_files_without_notes_still_load() {
         }
     }
     let v2 = format!("{}{}", &v3[..start], v3[end..].trim_start_matches(','))
-        .replace("format_version: 5", "format_version: 2");
+        .replace("format_version: 6", "format_version: 2");
     let p = from_str(&v2).unwrap();
     assert!(p.patterns[0].notes.is_empty());
 }
@@ -199,12 +199,20 @@ fn plugin_channels_keep_their_state_as_base64() {
 fn effect_plugins_round_trip_with_their_state() {
     use nomus_core::{Effect, PluginState};
     let mut p = nomus_core::Project::new();
-    p.mixer.inserts[2].effects[0] = Some(Effect::Plugin {
-        id: "org.example.verb".into(),
-        name: "Verb".into(),
-        state: Some(PluginState(vec![9, 8, 7])),
-    });
-    p.mixer.inserts[2].effects[1] = Some(Effect::DEFAULTS[1].clone());
+    let t = &mut p.mixer.inserts[2];
+    t.set_effect(
+        0,
+        Some(Effect::Plugin {
+            id: "org.example.verb".into(),
+            name: "Verb".into(),
+            state: Some(PluginState(vec![9, 8, 7])),
+        }),
+    );
+    t.set_effect(9, Some(Effect::DEFAULTS[1].clone()));
+    t.slots[0].off = true;
+    t.slots[9].mix = 0.25;
+    t.fx_off = true;
+    t.color = Some(nomus_core::Color::PULSE);
     let text = nomus_project::to_string(&p).unwrap();
     assert!(text.contains("org.example.verb"), "{text}");
     let back = nomus_project::from_str(&text).unwrap();
@@ -233,7 +241,7 @@ fn plugin_parameter_automation_round_trips() {
         // Dropped on load: the slot does not exist.
         Clip {
             track: 1,
-            ..clip(PluginOwner::Slot { track: 3, slot: 9 })
+            ..clip(PluginOwner::Slot { track: 3, slot: 99 })
         },
     ];
     let text = nomus_project::to_string(&p).unwrap();
@@ -284,6 +292,53 @@ fn automation_clips_round_trip_and_are_cleaned_on_load() {
         vec![(0, 10), (48, 300)],
         "sorted, clamped, last per tick kept"
     );
+}
+
+#[test]
+fn four_slot_chains_of_older_projects_load() {
+    use nomus_core::{Effect, MixerTrack, SlotSettings};
+    let mut p = nomus_core::Project::new();
+    p.mixer.inserts[0].effects[1] = Some(Effect::DEFAULTS[2].clone());
+    p.mixer.inserts[0].effects[3] = Some(Effect::Plugin {
+        id: "org.example.verb".into(),
+        name: "Verb".into(),
+        state: None,
+    });
+    let text = to_string(&p).unwrap();
+    // The six slots version 6 added are the last six `None`s of every chain.
+    let extra = ", None".repeat(6);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let v5 = flat
+        .replace(&format!("{extra})"), ")")
+        .replace("format_version: 6", "format_version: 5");
+    assert!(v5.len() < flat.len(), "{flat}");
+    let back = from_str(&v5).unwrap();
+    let t = &back.mixer.inserts[0];
+    assert_eq!(t.effects, p.mixer.inserts[0].effects);
+    assert_eq!(t.slots[1], SlotSettings::default());
+    assert!(t.slot_active(3) && t.slots[3].uid != 0, "{:?}", t.slots[3]);
+    assert_eq!(back.mixer.inserts[1], MixerTrack::new("Insert 2"));
+}
+
+#[test]
+fn playlist_track_colour_and_insert_round_trip() {
+    use nomus_core::{Color, PlaylistTrack};
+    let mut p = nomus_core::Project::new();
+    p.playlist.tracks = vec![
+        PlaylistTrack {
+            name: "Voz".into(),
+            color: Some(Color::ION),
+            insert: 3,
+            ..Default::default()
+        },
+        PlaylistTrack {
+            insert: 200,
+            ..Default::default()
+        },
+    ];
+    let back = from_str(&to_string(&p).unwrap()).unwrap();
+    assert_eq!(back.playlist.tracks[0], p.playlist.tracks[0]);
+    assert_eq!(back.playlist.tracks[1].insert, 0, "no such insert");
 }
 
 #[test]

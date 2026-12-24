@@ -184,7 +184,9 @@ fn spanish(english: &str) -> Option<&'static str> {
         "Track" => "Pista",
         "Mute track" => "Silenciar pista",
         "Solo track (only soloed tracks are heard)" => "Solo (solo se oyen las pistas en solo)",
-        "Record onto this track" => "Grabar en esta pista",
+        "Click: record onto this track · right-click: name, colour, mixer insert" => {
+            "Clic: grabar en esta pista · clic derecho: nombre, color, insert del mixer"
+        }
         "Gain" => "Ganancia",
         "Fade in" => "Fundido de entrada",
         "Fade out" => "Fundido de salida",
@@ -223,6 +225,54 @@ fn spanish(english: &str) -> Option<&'static str> {
             "No conectada: se usará la entrada predeterminada"
         }
         "System default input" => "Entrada predeterminada del sistema",
+        "Ins" => "Ins",
+        "Pan" => "Paneo",
+        "Volume" => "Volumen",
+        "No colour" => "Sin color",
+        "Rename" => "Renombrar",
+        "Track colour" => "Color de la pista",
+        "Route to" => "Enviar a",
+        "Add to" => "Añadir a",
+        "Audio goes to" => "El audio va a",
+        "EFFECTS" => "EFECTOS",
+        "INSTRUMENTS" => "INSTRUMENTOS",
+        "PLUGINS" => "PLUGINS",
+        "INPUTS" => "ENTRADAS",
+        "SENDS" => "ENVÍOS",
+        "LIMITER" => "LIMITADOR",
+        "CHANNELS" => "CANALES",
+        "PLAYLIST TRACKS (AUDIO)" => "PISTAS DE LA PLAYLIST (AUDIO)",
+        "+ Add" => "+ Añadir",
+        "+ Send" => "+ Envío",
+        "Slot" => "Ranura",
+        "Mix" => "Mezcla",
+        "Open" => "Abrir",
+        "Move up" => "Subir",
+        "Move down" => "Bajar",
+        "Replace with" => "Reemplazar por",
+        "Rescan" => "Buscar de nuevo",
+        "Automate a parameter…" => "Automatizar un parámetro…",
+        "+ Add effect or plugin" => "+ Añadir efecto o plugin",
+        "Add an effect or plugin here" => "Añadir un efecto o plugin aquí",
+        "Search effects and plugins" => "Buscar efectos y plugins",
+        "all effect slots are in use" => "todas las ranuras de efectos están ocupadas",
+        "Effects on or off for this track" => {
+            "Activar o desactivar todos los efectos de esta pista"
+        }
+        "Switch the effect on or off (it stays in the chain)" => {
+            "Activar o desactivar el efecto (sigue en la cadena)"
+        }
+        "Click: open · drag: change the order · right-click: more" => {
+            "Clic: abrir · arrastrar: cambiar el orden · clic derecho: más"
+        }
+        "Send it to the master instead" => "Enviarlo directo al máster",
+        "Choose what plays through this insert" => "Elegir qué suena por este insert",
+        "The master never gets louder than this" => "El máster nunca suena más fuerte que esto",
+        "Plugins unavailable." => "Plugins no disponibles.",
+        "No CLAP or VST3 plugins found." => "No se encontraron plugins CLAP ni VST3.",
+        "Looks for CLAP and VST3 plugins in the standard folders" => {
+            "Busca plugins CLAP y VST3 en las carpetas estándar"
+        }
         // File menu.
         "File" => "Archivo",
         "New" => "Nuevo",

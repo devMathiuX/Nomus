@@ -6,8 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- New Mixer, laid out like FL Studio's: click a strip to select it and its effect chain
+  shows on the right, with ten slots (there were four). Click an empty slot to search
+  Nomus effects and scanned plugins in one list; the plugin's editor opens at once.
+- Switch an effect off without removing it, set how much of it is heard, drag effects to
+  reorder the chain (plugins keep running and their automation follows), or switch a
+  track's whole chain off.
+- Playlist tracks can feed a mixer insert, so recordings and other audio clips go through
+  its effects. Set it in the insert's "Inputs" or by right-clicking a track header.
+- Colours and names for mixer inserts and Playlist tracks. Audio clips take their track's
+  colour, or that of the insert it feeds, and channels show their insert's colour.
+- Plugins in the browser have a "+" button: instruments go to the Channel Rack, effects
+  to the selected mixer track. Effects can also be dragged onto a strip or slot.
+
 ### Changed
 
+- Nomus remembers the plugins it found, so there is no need to scan in every session.
+- VST3 plugins that do not call themselves effects (such as key analyzers) are offered as
+  effects too.
+- Project files are now format 6. Older projects open as before; older versions of Nomus
+  cannot open projects saved by this one.
 - Windows: the top bar is now the title bar. Minimize, maximize and close sit at its
   right end, its empty parts move the window (double-click maximizes), and the project's
   name shows in the middle.
@@ -23,6 +43,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Opening another project with the same plugin in the same place now loads that project's
+  plugin settings.
 - Windows: the Nomus logo shows on `nomus.exe`, the taskbar, the shortcuts and `.nomus`
   files.
 - Cutting an audio clip no longer makes a tiny bump where the two pieces meet.

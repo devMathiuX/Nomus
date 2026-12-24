@@ -551,9 +551,12 @@ fn routed_kick() -> Project {
 fn set_insert(p: &mut Project, f: impl FnOnce(&mut nomus_core::MixerTrack)) {
     let mut t = p.mixer.inserts[0].clone();
     f(&mut t);
-    Command::SetMixerTrack { index: 1, track: t }
-        .apply(p)
-        .unwrap();
+    Command::SetMixerTrack {
+        index: 1,
+        track: Box::new(t),
+    }
+    .apply(p)
+    .unwrap();
 }
 
 fn peak(buf: &[f32]) -> f32 {
@@ -623,12 +626,9 @@ fn effect_swaps_never_allocate_on_the_audio_thread() {
     let pat = p.patterns[0].id;
     let first = RenderPlan::compile(&p, pat);
     set_insert(&mut p, |t| {
-        t.effects = [
-            Some(nomus_core::Effect::DEFAULTS[0].clone()),
-            Some(nomus_core::Effect::DEFAULTS[1].clone()),
-            Some(nomus_core::Effect::DEFAULTS[2].clone()),
-            Some(nomus_core::Effect::DEFAULTS[3].clone()),
-        ];
+        for (slot, e) in nomus_core::Effect::DEFAULTS.into_iter().enumerate() {
+            t.set_effect(slot, Some(e));
+        }
     });
     let second = RenderPlan::compile(&p, pat);
     let (mut engine, mut handle) = Engine::new(SR);
@@ -779,7 +779,12 @@ fn live_midi_notes_are_reported_with_the_transport_position() {
 fn set_track(p: &mut Project, index: u8, f: impl FnOnce(&mut nomus_core::MixerTrack)) {
     let mut t = p.mixer.track(index).unwrap().clone();
     f(&mut t);
-    Command::SetMixerTrack { index, track: t }.apply(p).unwrap();
+    Command::SetMixerTrack {
+        index,
+        track: Box::new(t),
+    }
+    .apply(p)
+    .unwrap();
 }
 
 /// The routed kick at a low channel volume, so sums stay under the limiter.
@@ -918,4 +923,80 @@ fn sends_and_sidechains_never_allocate() {
         });
     }
     assert!(bus > 0, "the send reached insert 3");
+}
+
+/// Routed kick through a strong EQ cut in the last slot.
+fn cut_kick(f: impl FnOnce(&mut nomus_core::MixerTrack)) -> RenderPlan {
+    let mut p = routed_kick();
+    set_insert(&mut p, |t| {
+        t.set_effect(
+            nomus_core::FX_SLOTS - 1,
+            Some(nomus_core::Effect::Eq3 {
+                low_db: -18.0,
+                mid_db: -18.0,
+                high_db: 0.0,
+            }),
+        );
+        f(t);
+    });
+    RenderPlan::compile(&p, p.patterns[0].id)
+}
+
+#[test]
+fn switched_off_effects_pass_the_signal_unchanged() {
+    const SLOT: usize = nomus_core::FX_SLOTS - 1;
+    let play = |plan| render_offline(plan, SR, 24_000, 128).0;
+    let p = routed_kick();
+    let dry = play(RenderPlan::compile(&p, p.patterns[0].id));
+    let wet = play(cut_kick(|_| {}));
+    assert!(peak(&wet) < peak(&dry) * 0.7, "the last slot is heard");
+    assert_eq!(play(cut_kick(|t| t.slots[SLOT].off = true)), dry);
+    assert_eq!(play(cut_kick(|t| t.fx_off = true)), dry);
+    assert_eq!(play(cut_kick(|t| t.slots[SLOT].mix = 0.0)), dry);
+    let half = play(cut_kick(|t| t.slots[SLOT].mix = 0.5));
+    for ((h, d), w) in half.iter().zip(&dry).zip(&wet) {
+        assert!(
+            (h - (d + w) * 0.5).abs() < 1e-4,
+            "{h} is not halfway {d}..{w}"
+        );
+    }
+}
+
+#[test]
+fn switching_an_effect_glides_and_never_allocates() {
+    const SLOT: usize = nomus_core::FX_SLOTS - 1;
+    let on = cut_kick(|_| {});
+    let off = cut_kick(|t| t.slots[SLOT].off = true);
+    let (mut engine, mut handle) = Engine::new(SR);
+    let mut sync = nomus_engine::FxSync::default();
+    for c in sync.commands(&on, SR) {
+        handle.send(c).unwrap();
+    }
+    assert!(
+        sync.commands(&off, SR).is_empty(),
+        "switching off keeps the unit and its settings"
+    );
+    handle
+        .send(EngineCommand::SetPlan(Box::new(on.clone())))
+        .unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    let (mut l, mut r) = (vec![0.0f32; 128], vec![0.0f32; 128]);
+    let mut last = 0.0f32;
+    let mut jump = 0.0f32;
+    for block in 0..60 {
+        if block == 10 || block == 40 {
+            let plan = if block == 10 { &off } else { &on };
+            handle
+                .send(EngineCommand::SetPlan(Box::new(plan.clone())))
+                .unwrap();
+        }
+        assert_no_alloc(|| engine.process(&mut l, &mut r));
+        for s in &l {
+            if block >= 10 {
+                jump = jump.max((s - last).abs());
+            }
+            last = *s;
+        }
+    }
+    assert!(jump < 0.05, "no click: largest step {jump}");
 }

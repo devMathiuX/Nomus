@@ -22,7 +22,7 @@ Milestones ship as tagged releases; a milestone starts only after the previous o
 - [x] Patterns: create, clone, rename, colour, delete
 - [x] Piano Roll: draw, select, move, resize, delete, snap, velocity lane, quantize
 - [x] Playlist: patterns and audio clips on tracks, loop region, zoom/scroll
-- [x] Mixer: inserts with volume, pan, mute/solo, peak meters, 4 FX slots, master
+- [x] Mixer: inserts with volume, pan, mute/solo, peak meters, 10 FX slots, master
 - [x] Built-in effects: 3-band EQ, compressor, delay, reverb, master limiter
 - [x] Transport: play/stop/record-arm (MIDI note recording), BPM, time signature, metronome
 - [x] Browser: sample files with preview

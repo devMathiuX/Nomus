@@ -72,6 +72,8 @@ impl Shell {
         if self.transport.playing {
             self.toggle_play(0.0);
         }
+        // The new project's plugins start from its own saved states.
+        self.stop_plugins();
         self.project = project;
         self.history = History::new();
         self.pattern = self.project.patterns[0].id;

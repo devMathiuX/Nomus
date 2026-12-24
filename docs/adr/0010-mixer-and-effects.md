@@ -39,3 +39,17 @@ never be allocated or freed on the audio thread.
 - Sends, sidechains and per-insert routing to other inserts are v0.3 work.
 - Inserts are processed per sample; block processing is an optimization for later if
   benchmarks require it.
+
+## Update (2026-12-24): longer chains, bypass and reordering
+
+- Tracks have ten slots. Project format 6 reads shorter chains from older files and pads
+  them with empty slots.
+- `MixerTrack::slots` holds what applies to any effect: off switch, mix and a `uid` that
+  identifies a plugin within its track. The plan reduces switch and mix to one wet level
+  per slot (`PlanTrack::wet`). The engine glides to it over 10 ms, so switching never
+  clicks, and skips a slot at zero while keeping its instance.
+- Reordering is its own command, `MoveEffect`, because automation clips point at slots
+  and must follow in the same undo step. After any edit (undo included) the UI matches
+  running plugins to slots by `uid` and sends `SwapFxPlugins`, so a moved plugin is never
+  restarted.
+- Audio clips feed the insert of their Playlist track (`PlaylistTrack::insert`).

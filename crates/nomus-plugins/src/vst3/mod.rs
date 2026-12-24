@@ -258,10 +258,10 @@ impl Module {
                 .any(|f| f.eq_ignore_ascii_case("Instrument"))
             {
                 PluginKind::Instrument
-            } else if features.iter().any(|f| f.eq_ignore_ascii_case("Fx")) {
-                PluginKind::Effect
             } else {
-                PluginKind::Other
+                // Every other audio class processes audio. Not all say "Fx": key and
+                // pitch analyzers or mastering tools often only name their speciality.
+                PluginKind::Effect
             };
             let id = plugin_id(&cid);
             out.push(PluginInfo {

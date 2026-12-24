@@ -8,10 +8,38 @@ use nomus_core::{
 };
 use nomus_engine::{EngineCommand, OfflinePlugins, PlanVoice, PluginVoice, RenderPlan};
 
-use super::Shell;
+use super::mixer::insert_name;
+use super::{Shell, Tab};
+use crate::i18n::tr;
+use crate::theme::Palette;
+use crate::widgets::{self, Glyph};
 
-/// Effect plugins by mixer slot (track, slot): plugin id and saved state.
-type SlotPlugins = HashMap<(u8, usize), (String, Option<Vec<u8>>)>;
+/// An effect plugin the project wants in a mixer slot.
+#[derive(Debug)]
+struct SlotPlugin {
+    id: String,
+    /// See [`nomus_core::SlotSettings::uid`].
+    uid: u32,
+    state: Option<Vec<u8>>,
+}
+
+/// Effect plugins by mixer slot (track, slot).
+type SlotPlugins = HashMap<(u8, usize), SlotPlugin>;
+
+/// An effect plugin running in the engine.
+#[derive(Debug)]
+struct InstalledEffect {
+    id: String,
+    uid: u32,
+    /// Its voice tag.
+    tag: u64,
+}
+
+impl InstalledEffect {
+    fn is(&self, want: &SlotPlugin) -> bool {
+        self.id == want.id && self.uid == want.uid
+    }
+}
 
 /// A plugin the backend found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +81,10 @@ pub(super) fn plugin_format(id: &str) -> &'static str {
 pub trait PluginBackend {
     /// Scans the standard plugin folders. Loads every bundle: slow, call on demand.
     fn scan(&mut self) -> Vec<PluginListing>;
+    /// The plugins found by an earlier scan, if remembered, without loading any.
+    fn remembered(&mut self) -> Option<Vec<PluginListing>> {
+        None
+    }
     /// Creates and activates an instance of plugin `id`, restoring `state` if given, and
     /// wraps it for the engine.
     fn instantiate(
@@ -93,8 +125,8 @@ pub(super) struct PluginState {
     installed: HashMap<ChannelId, (String, u64)>,
     /// Instances that failed to start, not retried until the next scan.
     failed: HashSet<(ChannelId, String)>,
-    /// Plugin id and voice tag installed in the engine per mixer slot (track, slot).
-    fx_installed: HashMap<(u8, usize), (String, u64)>,
+    /// Effect plugins running in the engine per mixer slot (track, slot).
+    fx_installed: HashMap<(u8, usize), InstalledEffect>,
     /// Effect plugins that failed to start, not retried until the next scan.
     fx_failed: HashSet<((u8, usize), String)>,
     /// Parameters per instance tag, read once.
@@ -179,7 +211,7 @@ impl OfflinePlugins for ExportPlugins<'_> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (&(track, slot), (id, state)) in &self.fx_ids {
+        for (&(track, slot), SlotPlugin { id, state, .. }) in &self.fx_ids {
             let t = usize::from(track);
             if !plan.mixer.tracks.get(t).is_some_and(|p| p.plugins[slot]) {
                 continue;
@@ -198,7 +230,7 @@ impl OfflinePlugins for ExportPlugins<'_> {
     }
 }
 
-/// Every effect plugin in the project's mixer: (track, slot) to (id, state).
+/// Every effect plugin in the project's mixer.
 fn wanted_effects(project: &nomus_core::Project) -> SlotPlugins {
     let mut out = HashMap::new();
     for index in 0..=nomus_core::MIXER_INSERTS {
@@ -209,9 +241,40 @@ fn wanted_effects(project: &nomus_core::Project) -> SlotPlugins {
             if let Some(Effect::Plugin { id, state, .. }) = e {
                 out.insert(
                     (index, slot),
-                    (id.clone(), state.as_ref().map(|s| s.0.clone())),
+                    SlotPlugin {
+                        id: id.clone(),
+                        uid: track.slots[slot].uid,
+                        state: state.as_ref().map(|s| s.0.clone()),
+                    },
                 );
             }
+        }
+    }
+    out
+}
+
+/// The slot exchanges (track, slot, slot), in order, that bring every running effect
+/// plugin to the slot of the same track where the project now wants it.
+fn slot_swaps(
+    installed: &HashMap<(u8, usize), InstalledEffect>,
+    wanted: &SlotPlugins,
+) -> Vec<(u8, usize, usize)> {
+    let mut at: HashMap<(u8, usize), &InstalledEffect> =
+        installed.iter().map(|(k, v)| (*k, v)).collect();
+    let mut slots: Vec<&(u8, usize)> = wanted.keys().collect();
+    slots.sort_unstable();
+    let mut out = Vec::new();
+    for &(track, slot) in slots {
+        let want = &wanted[&(track, slot)];
+        let holds = |s: usize| at.get(&(track, s)).is_some_and(|i| i.is(want));
+        if want.uid == 0 || holds(slot) {
+            continue;
+        }
+        if let Some(from) = (0..FX_SLOTS).find(|s| holds(*s)) {
+            let (x, y) = (at.remove(&(track, from)), at.remove(&(track, slot)));
+            at.extend(x.map(|v| ((track, slot), v)));
+            at.extend(y.map(|v| ((track, from), v)));
+            out.push((track, from, slot));
         }
     }
     out
@@ -258,7 +321,7 @@ impl Shell {
                 *state = Some(nomus_core::PluginState(bytes));
             }
         }
-        for (&(index, slot), (_, tag)) in &self.plugins.fx_installed {
+        for (&(index, slot), InstalledEffect { tag, .. }) in &self.plugins.fx_installed {
             if let Some(track) = self.project.mixer.track_mut(index)
                 && let Some(Some(Effect::Plugin { state, .. })) = track.effects.get_mut(slot)
                 && let Some(bytes) = backend.save_state(*tag)
@@ -269,7 +332,8 @@ impl Shell {
     }
 
     /// Enables plugin hosting.
-    pub fn set_plugin_backend(&mut self, backend: Box<dyn PluginBackend>) {
+    pub fn set_plugin_backend(&mut self, mut backend: Box<dyn PluginBackend>) {
+        self.plugins.listing = backend.remembered();
         self.plugins.backend = Some(backend);
         self.plan_dirty = true;
     }
@@ -342,14 +406,73 @@ impl Shell {
         self.sync_effect_plugins(sample_rate);
     }
 
+    /// Stops every plugin instance (before another project replaces this one). Those the
+    /// next project needs start again with [`Shell::sync_plugins`].
+    pub(super) fn stop_plugins(&mut self) {
+        for (channel, _) in std::mem::take(&mut self.plugins.installed) {
+            self.send(EngineCommand::SetPlugin {
+                channel,
+                voice: None,
+            });
+        }
+        for ((track, slot), _) in std::mem::take(&mut self.plugins.fx_installed) {
+            self.send(EngineCommand::SetFxPlugin {
+                track: usize::from(track),
+                slot,
+                voice: None,
+            });
+        }
+        self.plugins.param_names.clear();
+    }
+
+    /// Moves running effect plugins to the slots their effects moved to, so reordering a
+    /// chain never restarts them.
+    fn follow_moved_effects(&mut self, wanted: &SlotPlugins) {
+        for (track, a, b) in slot_swaps(&self.plugins.fx_installed, wanted) {
+            self.swap_running_effects(track, a, b);
+        }
+    }
+
+    fn swap_running_effects(&mut self, track: u8, a: usize, b: usize) {
+        fn swap<V>(map: &mut HashMap<(u8, usize), V>, x: (u8, usize), y: (u8, usize)) {
+            let (vx, vy) = (map.remove(&x), map.remove(&y));
+            map.extend(vx.map(|v| (y, v)));
+            map.extend(vy.map(|v| (x, v)));
+        }
+        swap(&mut self.plugins.fx_installed, (track, a), (track, b));
+        self.plugins.param_names = std::mem::take(&mut self.plugins.param_names)
+            .into_iter()
+            .map(|((owner, param), name)| {
+                let owner = match owner {
+                    PluginOwner::Slot { track: t, slot } if t == track => PluginOwner::Slot {
+                        track,
+                        slot: match usize::from(slot) {
+                            s if s == a => b as u8,
+                            s if s == b => a as u8,
+                            _ => slot,
+                        },
+                    },
+                    other => other,
+                };
+                ((owner, param), name)
+            })
+            .collect();
+        self.send(EngineCommand::SwapFxPlugins {
+            track: usize::from(track),
+            a,
+            b,
+        });
+    }
+
     /// Like [`Shell::sync_plugins`], for effect plugins in mixer slots.
     fn sync_effect_plugins(&mut self, sample_rate: f32) {
         let wanted = wanted_effects(&self.project);
+        self.follow_moved_effects(&wanted);
         let stale: Vec<(u8, usize)> = self
             .plugins
             .fx_installed
             .iter()
-            .filter(|(key, (id, _))| wanted.get(key).map(|w| &w.0) != Some(id))
+            .filter(|(key, i)| !wanted.get(key).is_some_and(|w| i.is(w)))
             .map(|(key, _)| *key)
             .collect();
         for (track, slot) in stale {
@@ -365,14 +488,14 @@ impl Shell {
         };
         let mut started = Vec::new();
         let mut errors = Vec::new();
-        for (key, (id, state)) in wanted {
+        for (key, SlotPlugin { id, uid, state }) in wanted {
             if self.plugins.fx_installed.contains_key(&key)
                 || self.plugins.fx_failed.contains(&(key, id.clone()))
             {
                 continue;
             }
             match backend.instantiate(&id, state.as_deref(), sample_rate) {
-                Ok(voice) => started.push((key, id, voice)),
+                Ok(voice) => started.push((key, id, uid, voice)),
                 Err(e) => {
                     tracing::warn!(plugin = %id, error = %e, "effect plugin failed to start");
                     errors.push(format!("Could not start plugin {id}: {e}"));
@@ -380,10 +503,11 @@ impl Shell {
                 }
             }
         }
-        for ((track, slot), id, voice) in started {
+        for ((track, slot), id, uid, voice) in started {
+            let tag = voice.tag();
             self.plugins
                 .fx_installed
-                .insert((track, slot), (id, voice.tag()));
+                .insert((track, slot), InstalledEffect { id, uid, tag });
             self.send(EngineCommand::SetFxPlugin {
                 track: usize::from(track),
                 slot,
@@ -429,6 +553,26 @@ impl Shell {
         self.editor_controls(ui, tag, title, PluginOwner::Channel(channel));
     }
 
+    /// Opens the own editor window of the effect plugin in mixer slot (`track`, `slot`),
+    /// or closes it when open. `false` when there is none to show.
+    pub(super) fn toggle_effect_editor(&mut self, track: u8, slot: usize, title: &str) -> bool {
+        let installed = self.plugins.fx_installed.get(&(track, slot));
+        let (Some(tag), Some(backend)) = (installed.map(|i| i.tag), self.plugins.backend.as_mut())
+        else {
+            return false;
+        };
+        if !backend.has_editor(tag) {
+            return false;
+        }
+        if backend.editor_open(tag) {
+            backend.close_editor(tag);
+        } else if let Err(e) = backend.open_editor(tag, title) {
+            self.notify(format!("Could not open the plugin editor: {e}"), true);
+            return false;
+        }
+        true
+    }
+
     /// Editor controls for the effect plugin in mixer slot (`track`, `slot`).
     pub(super) fn effect_editor_controls(
         &mut self,
@@ -437,11 +581,7 @@ impl Shell {
         slot: usize,
         title: &str,
     ) {
-        let tag = self
-            .plugins
-            .fx_installed
-            .get(&(track, slot))
-            .map(|(_, t)| *t);
+        let tag = self.plugins.fx_installed.get(&(track, slot)).map(|i| i.tag);
         let owner = PluginOwner::Slot {
             track,
             slot: slot as u8,
@@ -556,74 +696,159 @@ impl Shell {
         });
     }
 
-    /// The plugin list.
+    /// The plugin list: "+" (or a double-click) puts an instrument in the Channel Rack and
+    /// an effect in the selected mixer track; effects can also be dragged onto the Mixer.
     pub(super) fn plugin_browser(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        let Some(backend) = self.plugins.backend.as_mut() else {
-            ui.label(RichText::new("Plugins unavailable.").color(p.text_muted));
+        if self.plugins.backend.is_none() {
+            ui.label(RichText::new(tr("Plugins unavailable.")).color(p.text_muted));
             return;
+        }
+        let scan = if self.plugins.listing.is_some() {
+            tr("Rescan")
+        } else {
+            tr("Scan for plugins")
         };
-        let scanned = self.plugins.listing.is_some();
         if ui
-            .button(if scanned {
-                "Rescan"
-            } else {
-                "Scan for plugins"
-            })
-            .on_hover_text("Looks for CLAP and VST3 plugins in the standard folders")
+            .button(scan)
+            .on_hover_text(tr(
+                "Looks for CLAP and VST3 plugins in the standard folders",
+            ))
             .clicked()
         {
-            self.plugins.listing = Some(backend.scan());
-            self.plugins.failed.clear();
-            self.plugins.fx_failed.clear();
-            self.plan_dirty = true;
+            self.scan_plugins();
         }
         let Some(listing) = self.plugins.listing.clone() else {
-            ui.label(
-                RichText::new("Plugins are scanned on request, never at start-up.")
-                    .color(p.text_muted),
-            );
             return;
         };
+        let target = insert_name(&self.project, self.mixer.selected);
         let mut add = None;
         egui::ScrollArea::vertical()
             .max_height(ui.available_height() - 80.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 if listing.is_empty() {
-                    ui.label(RichText::new("No CLAP or VST3 plugins found.").color(p.text_muted));
+                    ui.label(
+                        RichText::new(tr("No CLAP or VST3 plugins found.")).color(p.text_muted),
+                    );
                 }
-                for l in &listing {
-                    let tip = if l.vendor.is_empty() {
-                        l.id.clone()
-                    } else {
-                        format!("{} · {}", l.vendor, l.id)
-                    };
-                    if l.instrument {
-                        let r = ui
-                            .selectable_label(false, l.name.as_str())
-                            .on_hover_text(format!("{tip}\nDouble-click to add to the rack"));
-                        if r.double_clicked() {
+                for (title, instrument) in [(tr("INSTRUMENTS"), true), (tr("EFFECTS"), false)] {
+                    let mut group = listing
+                        .iter()
+                        .filter(|l| l.instrument == instrument && (l.instrument || l.effect))
+                        .peekable();
+                    if group.peek().is_none() {
+                        continue;
+                    }
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(title).size(10.0).color(p.text_muted));
+                    for l in group {
+                        let to = if instrument {
+                            tr("Add to Channel Rack").to_owned()
+                        } else {
+                            format!("{} {target}", tr("Add to"))
+                        };
+                        if plugin_row(ui, &p, l, &to) {
                             add = Some(l.clone());
                         }
-                        r.context_menu(|ui| {
-                            if ui.button("Add to Channel Rack").clicked() {
-                                add = Some(l.clone());
-                                ui.close();
-                            }
-                        });
-                    } else {
-                        ui.label(RichText::new(l.name.as_str()).color(p.text_muted))
-                            .on_hover_text(if l.effect {
-                                format!("{tip}\nEffect: add it from a mixer slot (right-click)")
-                            } else {
-                                format!("{tip}\nNot an instrument or audio effect")
-                            });
                     }
                 }
             });
         if let Some(l) = add {
-            self.add_plugin_channel(&l);
+            if l.instrument {
+                self.add_plugin_channel(&l);
+            } else {
+                if self.tab != Tab::Mixer && self.dock != Some(Tab::Mixer) {
+                    self.tab = Tab::Mixer;
+                }
+                self.add_effect(self.mixer.selected, l.as_effect());
+            }
         }
+        if self.tab != Tab::Mixer && self.dock != Some(Tab::Mixer) {
+            self.dragged_label(ui);
+        }
+    }
+}
+
+/// One plugin of the browser list, with a "+" button. Returns whether to add it.
+fn plugin_row(ui: &mut Ui, p: &Palette, l: &PluginListing, add_text: &str) -> bool {
+    let mut add = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        add = widgets::glyph_button(ui, p, Glyph::Plus, false, 20.0)
+            .on_hover_text(add_text)
+            .clicked();
+        let r = ui
+            .add(
+                egui::Button::selectable(false, l.name.as_str())
+                    .truncate()
+                    .sense(egui::Sense::click_and_drag()),
+            )
+            .on_hover_text(format!(
+                "{} · {}\n{add_text}",
+                l.vendor,
+                plugin_format(&l.id)
+            ));
+        if l.effect {
+            r.dnd_set_drag_payload(l.clone());
+        }
+        add |= r.double_clicked();
+        r.context_menu(|ui| {
+            if ui.button(add_text).clicked() {
+                add = true;
+                ui.close();
+            }
+        });
+    });
+    add
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_effects_follow_their_slots() {
+        // (slot, uid) of the same plugin loaded several times on track 2.
+        let id = || "vst3:tune".to_owned();
+        let check = |before: &[(usize, u32)], after: &[(usize, u32)]| {
+            let mut running: HashMap<_, _> = before
+                .iter()
+                .map(|&(slot, uid)| {
+                    let tag = u64::from(uid);
+                    ((2, slot), InstalledEffect { id: id(), uid, tag })
+                })
+                .collect();
+            let wanted: SlotPlugins = after
+                .iter()
+                .map(|&(slot, uid)| {
+                    let state = None;
+                    (
+                        (2, slot),
+                        SlotPlugin {
+                            id: id(),
+                            uid,
+                            state,
+                        },
+                    )
+                })
+                .collect();
+            for (t, a, b) in slot_swaps(&running, &wanted) {
+                let (x, y) = (running.remove(&(t, a)), running.remove(&(t, b)));
+                running.extend(x.map(|v| ((t, b), v)));
+                running.extend(y.map(|v| ((t, a), v)));
+            }
+            for &(slot, uid) in after {
+                if before.iter().any(|b| b.1 == uid) {
+                    assert_eq!(running[&(2, slot)].uid, uid, "{before:?} to {after:?}");
+                }
+            }
+        };
+        check(&[(0, 1), (1, 2)], &[(1, 1), (0, 2)]);
+        check(&[(0, 1), (1, 2), (2, 3)], &[(0, 2), (1, 3), (2, 1)]);
+        check(&[(0, 1), (1, 2), (2, 3)], &[(0, 3), (1, 1), (2, 2)]);
+        // Into a gap, and with a new plugin (4) taking the old place.
+        check(&[(0, 1)], &[(5, 1)]);
+        check(&[(0, 1), (3, 2)], &[(0, 4), (3, 1), (4, 2)]);
     }
 }

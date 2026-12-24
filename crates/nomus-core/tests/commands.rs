@@ -33,6 +33,7 @@ enum Op {
     Loop(u32, u32),
     Route(usize, u8),
     Track(u8, f32, f32, bool, Option<usize>),
+    MoveFx(u8, u8, u8),
     Ceiling(f32),
 }
 
@@ -77,6 +78,7 @@ fn op() -> impl Strategy<Value = Op> {
             prop::option::of(0usize..4)
         )
             .prop_map(|(i, v, p, m, e)| Op::Track(i, v, p, m, e)),
+        (0u8..18, 0u8..11, 0u8..11).prop_map(|(t, a, b)| Op::MoveFx(t, a, b)),
         (-40.0f32..10.0).prop_map(Op::Ceiling),
     ]
 }
@@ -185,8 +187,12 @@ fn to_command(p: &Project, op: Op) -> Result<Command, CoreError> {
             track.pan = pan;
             track.mute = mute;
             track.effects[1] = effect.map(|e| nomus_core::Effect::DEFAULTS[e].clone());
-            Command::SetMixerTrack { index, track }
+            Command::SetMixerTrack {
+                index,
+                track: Box::new(track),
+            }
         }
+        Op::MoveFx(track, from, to) => Command::MoveEffect { track, from, to },
         Op::Ceiling(db) => Command::SetLimiterCeiling(db),
         Op::RemoveChannel(a) => Command::RemoveChannel {
             channel: cid(p, a),
@@ -433,9 +439,12 @@ fn sends_are_sanitized_and_keep_buses_audible_under_solo() {
         TrackSend { to: 6, level: 0.1 },
     ];
     t.solo = true;
-    Command::SetMixerTrack { index: 1, track: t }
-        .apply(&mut p)
-        .unwrap();
+    Command::SetMixerTrack {
+        index: 1,
+        track: Box::new(t),
+    }
+    .apply(&mut p)
+    .unwrap();
     let sends = &p.mixer.inserts[0].sends;
     assert_eq!(sends.len(), MAX_SENDS);
     assert_eq!(
@@ -446,4 +455,84 @@ fn sends_are_sanitized_and_keep_buses_audible_under_solo() {
     // unrelated insert (7) do not.
     let a = p.mixer.audibility();
     assert!(a[1] && a[2] && !a[3] && !a[7]);
+}
+
+#[test]
+fn moving_an_effect_keeps_its_settings_and_automation() {
+    use nomus_core::{
+        AutomationPoint, AutomationTarget, Effect, FX_SLOTS, PluginOwner, SlotSettings,
+    };
+    let plugin = |name: &str| {
+        Some(Effect::Plugin {
+            id: "org.example.tune".into(),
+            name: name.into(),
+            state: None,
+        })
+    };
+    let mut p = Project::new();
+    let mut t = p.mixer.inserts[1].clone();
+    t.set_effect(0, plugin("A"));
+    t.set_effect(1, plugin("B"));
+    t.set_effect(2, Some(Effect::DEFAULTS[3].clone()));
+    t.slots[0].off = true;
+    t.slots[1].mix = 0.5;
+    Command::SetMixerTrack {
+        index: 2,
+        track: Box::new(t),
+    }
+    .apply(&mut p)
+    .unwrap();
+    let uids = p.mixer.inserts[1].slots.map(|s| s.uid);
+    assert!(uids[0] != 0 && uids[1] != 0 && uids[0] != uids[1]);
+    assert_eq!(uids[2], 0, "built-in effects need none");
+    let clip = |track, slot| Clip {
+        track: u16::from(slot),
+        length: 16,
+        source: ClipSource::Automation {
+            target: AutomationTarget::PluginParam {
+                owner: PluginOwner::Slot { track, slot },
+                param: 7,
+            },
+            points: vec![AutomationPoint { tick: 0, value: 1 }],
+        },
+        ..Default::default()
+    };
+    p.playlist.clips = vec![clip(2, 0), clip(2, 1), clip(3, 2)];
+
+    let before = p.clone();
+    let mut h = History::new();
+    let go = |from, to| Command::MoveEffect { track: 2, from, to };
+    h.apply(&mut p, go(0, 2)).unwrap();
+    let t = &p.mixer.inserts[1];
+    let names: Vec<_> = t.effects.iter().flatten().map(Effect::name).collect();
+    assert_eq!(names, ["B", "Reverb", "A"]);
+    assert!(t.slots[2].off && t.slots[2].uid == uids[0]);
+    assert_eq!(t.slots[0].mix, 0.5);
+    let slots: Vec<_> = p
+        .playlist
+        .clips
+        .iter()
+        .map(|c| match &c.source {
+            ClipSource::Automation {
+                target:
+                    AutomationTarget::PluginParam {
+                        owner: PluginOwner::Slot { slot, .. },
+                        ..
+                    },
+                ..
+            } => *slot,
+            _ => panic!("not automation"),
+        })
+        .collect();
+    assert_eq!(slots, [2, 0, 2], "other tracks are left alone");
+    h.undo(&mut p);
+    assert_eq!(p, before);
+    assert_eq!(
+        go(0, FX_SLOTS as u8).apply(&mut p),
+        Err(CoreError::OutOfRange(FX_SLOTS as u32))
+    );
+    // Emptying a slot forgets its switch and mix.
+    let mut t = p.mixer.inserts[1].clone();
+    t.effects[0] = None;
+    assert_eq!(t.sanitized().slots[0], SlotSettings::default());
 }

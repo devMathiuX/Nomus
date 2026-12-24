@@ -10,7 +10,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use nomus_core::TICKS_PER_STEP;
 
 use crate::plan::{
-    LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanTrack, PlanVoice, RenderPlan,
+    LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanMixer, PlanTrack, PlanVoice, RenderPlan,
 };
 use crate::plugin::PluginVoice;
 
@@ -82,6 +82,16 @@ pub enum EngineCommand {
         /// The plugin (with an activated processor), or `None`.
         voice: Option<Box<PluginVoice>>,
     },
+    /// Exchange the effect plugins installed in two slots of a mixer track (either may be
+    /// empty), for a chain whose order changed. The plugins keep running.
+    SwapFxPlugins {
+        /// Mixer track (`0` = master).
+        track: usize,
+        /// One slot, `0..FX_SLOTS`.
+        a: usize,
+        /// The other slot.
+        b: usize,
+    },
 }
 
 /// A MIDI message for the engine, already parsed (see `nomus-io`).
@@ -147,15 +157,17 @@ pub enum EngineEvent {
     },
 }
 
-const COMMAND_CAPACITY: usize = 256;
+const COMMAND_CAPACITY: usize = 1024;
 const MIDI_CAPACITY: usize = 512;
 const EVENT_CAPACITY: usize = 1024;
 const GARBAGE_CAPACITY: usize = 64;
 const MASTER_GAIN: f32 = 0.7;
 /// Most plugin voices installed at once.
 pub const MAX_PLUGINS: usize = 64;
-/// Most effect plugins installed at once.
-pub const MAX_FX_PLUGINS: usize = 64;
+/// Most effect plugins installed at once: one in every slot.
+pub const MAX_FX_PLUGINS: usize = MIXER_TRACKS * FX_SLOTS;
+/// Time a slot takes to fade between bypassed and fully on, so switches do not click.
+const WET_RAMP_SECONDS: f32 = 0.01;
 /// Most note triggers scheduled in one block (more are dropped).
 const MAX_TRIGGERS: usize = 8192;
 /// [`Trigger::channel`] value of a metronome click (`key` = 1 for an accent).
@@ -347,6 +359,10 @@ pub struct Engine {
     /// Installed effect plugins by mixer slot (`track * FX_SLOTS + slot`; capacity
     /// [`MAX_FX_PLUGINS`], never grows).
     fx_plugins: Vec<(usize, Box<PluginVoice>)>,
+    /// Current wet level of every slot, gliding to the plan's [`PlanTrack::wet`].
+    wet: [[f32; FX_SLOTS]; MIXER_TRACKS],
+    /// A slot's input, kept while its effect runs, to mix the two.
+    dry: [Vec<f32>; 2],
     /// Per mixer track, the left and right signal of the current block.
     bus: Vec<[Vec<f32>; 2]>,
     /// Built-in voice triggers of the current block, in frame order.
@@ -520,6 +536,8 @@ impl Engine {
             limiter: EffectUnit::new(EffectParams::Limiter { ceiling_db: -0.3 }, sample_rate),
             plugins: Vec::with_capacity(MAX_PLUGINS),
             fx_plugins: Vec::with_capacity(MAX_FX_PLUGINS),
+            wet: [[1.0; FX_SLOTS]; MIXER_TRACKS],
+            dry: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
             bus: (0..MIXER_TRACKS)
                 .map(|_| [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]])
                 .collect(),
@@ -626,6 +644,9 @@ impl Engine {
     /// swap is in flight); a plugin slot plays when the plan says it holds a plugin and
     /// one is installed.
     ///
+    /// A slot that is switched off is skipped; one that is partly mixed, or being switched,
+    /// blends its output with its input.
+    ///
     /// `lower` holds the buses of the tracks before this one (already mixed), where a
     /// slot's sidechain key is read from.
     fn run_chain(
@@ -636,7 +657,21 @@ impl Engine {
         lower: &[[Vec<f32>; 2]],
     ) {
         let plan = &self.plan.mixer.tracks[track];
+        let frames = left.len().min(right.len()).min(MAX_BLOCK);
+        let max_step = 1.0 / (WET_RAMP_SECONDS * self.sample_rate).max(1.0);
         for slot in 0..FX_SLOTS {
+            if !plan.plugins[slot] && plan.effects[slot].is_none() {
+                continue;
+            }
+            let (from, target) = (self.wet[track][slot], plan.wet[slot]);
+            if from == 0.0 && target == 0.0 {
+                continue;
+            }
+            let blend = from < 1.0 || target < 1.0;
+            if blend {
+                self.dry[0][..frames].copy_from_slice(&left[..frames]);
+                self.dry[1][..frames].copy_from_slice(&right[..frames]);
+            }
             if plan.plugins[slot] {
                 let key = track * FX_SLOTS + slot;
                 if let Some((_, p)) = self.fx_plugins.iter_mut().find(|(k, _)| *k == key) {
@@ -655,6 +690,16 @@ impl Engine {
                         (*l, *r) = u.process(*l, *r);
                     }
                 }
+            }
+            if blend {
+                let mut wet = from;
+                for i in 0..frames {
+                    wet += (target - wet).clamp(-max_step, max_step);
+                    let (dl, dr) = (self.dry[0][i], self.dry[1][i]);
+                    left[i] = dl + (left[i] - dl) * wet;
+                    right[i] = dr + (right[i] - dr) * wet;
+                }
+                self.wet[track][slot] = wet;
             }
         }
     }
@@ -711,6 +756,32 @@ impl Engine {
         }
     }
 
+    /// Slots that just got an effect start at their wet level instead of gliding to it.
+    fn level_new_slots(&mut self, old: &PlanMixer) {
+        let tracks = old.tracks.iter().zip(&self.plan.mixer.tracks);
+        for (wet, (old, new)) in self.wet.iter_mut().zip(tracks) {
+            for (slot, w) in wet.iter_mut().enumerate() {
+                if old.effects[slot].is_none() && !old.plugins[slot] {
+                    *w = new.wet[slot];
+                }
+            }
+        }
+    }
+
+    fn swap_fx_plugins(&mut self, track: usize, a: usize, b: usize) {
+        if track >= MIXER_TRACKS || a >= FX_SLOTS || b >= FX_SLOTS {
+            return;
+        }
+        let (a, b) = (track * FX_SLOTS + a, track * FX_SLOTS + b);
+        for (key, _) in &mut self.fx_plugins {
+            if *key == a {
+                *key = b;
+            } else if *key == b {
+                *key = a;
+            }
+        }
+    }
+
     fn handle_commands(&mut self) {
         // Only take a plan when there is room to send the old one back: dropping it
         // here would free memory on the audio thread.
@@ -736,6 +807,7 @@ impl Engine {
                 EngineCommand::SetMetronome(on) => self.metronome = on,
                 EngineCommand::SetPlan(plan) => {
                     let old = std::mem::replace(&mut self.plan, plan);
+                    self.level_new_slots(&old.mixer);
                     // Cannot fail: we checked `is_full` above and we are the only producer.
                     if let Err(rtrb::PushError::Full(old)) = self.garbage.push(Garbage::Plan(old)) {
                         std::mem::forget(old);
@@ -792,6 +864,9 @@ impl Engine {
                         usize::MAX
                     };
                     install(&mut self.fx_plugins, &mut self.garbage, key, voice);
+                }
+                EngineCommand::SwapFxPlugins { track, a, b } => {
+                    self.swap_fx_plugins(track, a, b);
                 }
                 EngineCommand::Preview(sample) => {
                     let play = sample.is_some();

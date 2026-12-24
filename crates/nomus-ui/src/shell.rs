@@ -64,8 +64,15 @@ pub use plugins::{ExportPlugins, ParamListing, PluginBackend, PluginListing};
 pub use record::RecordRequest;
 
 /// The channel name button in the rack; the selected channel gets an accent outline.
-/// Fixed width (long names are cut with an ellipsis) so step grids line up.
-fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> egui::Response {
+/// Fixed width (long names are cut with an ellipsis) so step grids line up. `color` is
+/// the colour of the mixer insert the channel feeds, shown as a bar on the left.
+fn channel_name_button(
+    ui: &mut Ui,
+    p: &Palette,
+    name: &str,
+    selected: bool,
+    color: Option<nomus_core::Color>,
+) -> egui::Response {
     let button = egui::Button::new(RichText::new(name).color(p.text_primary))
         .truncate()
         .fill(p.bg_raised)
@@ -74,11 +81,21 @@ fn channel_name_button(ui: &mut Ui, p: &Palette, name: &str, selected: bool) -> 
         } else {
             egui::Stroke::NONE
         });
-    ui.add_sized(vec2(104.0, 24.0), button)
-        .on_hover_text(format!(
-            "{name}\nSelect for MIDI and the Piano Roll, open instrument settings (click) · more \
+    let r = ui.add_sized(vec2(104.0, 24.0), button);
+    if let Some(c) = color {
+        let bar = egui::Rect::from_min_size(r.rect.min, vec2(4.0, r.rect.height()));
+        let radius = CornerRadius {
+            nw: 6,
+            sw: 6,
+            ne: 0,
+            se: 0,
+        };
+        ui.painter().rect_filled(bar, radius, mixer::color32(c));
+    }
+    r.on_hover_text(format!(
+        "{name}\nSelect for MIDI and the Piano Roll, open instrument settings (click) · more \
          (right-click)"
-        ))
+    ))
 }
 
 /// What the channel context menu asked for.
@@ -89,8 +106,9 @@ enum MenuAction {
 }
 
 /// The channel name button's context menu.
-fn channel_menu(ui: &mut Ui, ch: &nomus_core::Channel) -> Option<MenuAction> {
-    let mut action = Shell::route_menu(ui, ch.insert, ch.id).map(|c| MenuAction::Edit(Box::new(c)));
+fn channel_menu(ui: &mut Ui, project: &Project, ch: &nomus_core::Channel) -> Option<MenuAction> {
+    let mut action =
+        Shell::route_menu(ui, project, ch.insert, ch.id).map(|c| MenuAction::Edit(Box::new(c)));
     if ui.button("Open in Piano Roll").clicked() {
         action = Some(MenuAction::PianoRoll);
         ui.close();
@@ -317,6 +335,7 @@ pub struct Shell {
     export: export::ExportState,
     piano: piano_roll::PianoState,
     playlist: playlist::PlaylistState,
+    mixer: mixer::MixerState,
     /// Mixer slot whose effect editor is open: (track, slot).
     fx_editing: Option<(u8, usize)>,
     patterns: pattern::PatternState,
@@ -386,6 +405,7 @@ impl Shell {
             export: export::ExportState::default(),
             piano: piano_roll::PianoState::default(),
             playlist: playlist::PlaylistState::default(),
+            mixer: mixer::MixerState::default(),
             fx_editing: None,
             patterns: pattern::PatternState::default(),
             record: record::RecordState::default(),
@@ -686,6 +706,7 @@ impl Shell {
         }
 
         self.sync_engine();
+        self.open_pending_effect();
         self.sync_midi_target();
         if let Some(wait) = self.tick_plugins() {
             // Open plugin editors need their timers serviced on this thread.
@@ -1372,11 +1393,15 @@ impl Shell {
                             channel: id,
                             pan: v * 2.0 - 1.0,
                         });
-                        let r = channel_name_button(ui, &p, &ch.name, selected == Some(ch.id));
+                        let r = {
+                            let track = self.project.mixer.track(ch.insert);
+                            let color = track.filter(|_| ch.insert > 0).and_then(|t| t.color);
+                            channel_name_button(ui, &p, &ch.name, selected == Some(ch.id), color)
+                        };
                         if r.clicked() {
                             open_editor = Some(ch.id);
                         }
-                        r.context_menu(|ui| match channel_menu(ui, ch) {
+                        r.context_menu(|ui| match channel_menu(ui, &self.project, ch) {
                             Some(MenuAction::Edit(c)) => cmds.push(*c),
                             Some(MenuAction::PianoRoll) => open_piano = Some(ch.id),
                             Some(MenuAction::Automate(t)) => automate = Some(t),

@@ -401,6 +401,54 @@ fn effect_plugins_process_their_mixer_track_without_allocating() {
     flip.deactivate(back.pop().unwrap().into_processor());
 }
 
+#[test]
+fn a_reordered_effect_plugin_keeps_running_in_its_new_slot() {
+    let (id, plan) = effect_project();
+    let mut moved = plan.clone();
+    moved.mixer.tracks[1].plugins.swap(1, 4);
+    let mut synth = hosted();
+    let mut flip = hosted_flip();
+    let (mut engine, mut handle) = Engine::new(SR);
+    let voice = |p: &mut HostedPlugin, tag| {
+        Some(Box::new(PluginVoice::new(
+            p.activate(f64::from(SR)).unwrap(),
+            tag,
+        )))
+    };
+    let setup = [
+        EngineCommand::SetPlugin {
+            channel: id,
+            voice: voice(&mut synth, 1),
+        },
+        EngineCommand::SetFxPlugin {
+            track: 1,
+            slot: 1,
+            voice: voice(&mut flip, 2),
+        },
+        EngineCommand::SetPlan(Box::new(plan)),
+        EngineCommand::Play,
+    ];
+    for c in setup {
+        handle.send(c).unwrap();
+    }
+    let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+    assert_no_alloc(|| engine.process(&mut l, &mut r));
+    assert!(l[10] < 0.0, "flipped in slot 1");
+    handle
+        .send(EngineCommand::SwapFxPlugins {
+            track: 1,
+            a: 1,
+            b: 4,
+        })
+        .unwrap();
+    handle
+        .send(EngineCommand::SetPlan(Box::new(moved)))
+        .unwrap();
+    assert_no_alloc(|| engine.process(&mut l, &mut r));
+    assert!(l[10] < 0.0, "still flipped in slot 4");
+    assert!(handle.take_retired_plugins().is_empty(), "never restarted");
+}
+
 /// Offline source with the effect too.
 #[derive(Default)]
 struct OfflineFx {

@@ -22,18 +22,15 @@ pub enum KnobEdit {
     },
 }
 
-/// A minimal 270° arc knob. Drag vertically to change; double-click resets to `default`.
-pub fn knob(
-    ui: &mut Ui,
-    palette: &Palette,
+/// Vertical-drag editing shared by knobs and faders: `travel` points cover the range.
+fn drag_edit(
+    ui: &Ui,
+    response: &Response,
     value: f32,
-    range: std::ops::RangeInclusive<f32>,
+    (lo, hi): (f32, f32),
     default: f32,
-    diameter: f32,
-) -> (Response, KnobEdit) {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(diameter, diameter), Sense::click_and_drag());
-    let (lo, hi) = (*range.start(), *range.end());
+    travel: f32,
+) -> KnobEdit {
     let id = response.id.with("start");
     let mut edit = KnobEdit::None;
     if response.drag_started() {
@@ -45,7 +42,7 @@ pub fn knob(
         } else {
             1.0
         };
-        let delta = -response.drag_delta().y * (hi - lo) / 150.0 * fine;
+        let delta = -response.drag_delta().y * (hi - lo) / travel * fine;
         edit = KnobEdit::Preview((value + delta).clamp(lo, hi));
     }
     if response.drag_stopped() {
@@ -58,6 +55,122 @@ pub fn knob(
             to: default,
         };
     }
+    edit
+}
+
+/// A vertical fader: a groove with a cap in `cap`'s colour and a mark at `default`. Drag
+/// to change; double-click resets to `default`.
+pub fn fader(
+    ui: &mut Ui,
+    palette: &Palette,
+    value: f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+    size: egui::Vec2,
+    cap: Color32,
+) -> (Response, KnobEdit) {
+    const CAP_H: f32 = 12.0;
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    let travel = (rect.height() - CAP_H).max(1.0);
+    let edit = drag_edit(ui, &response, value, (lo, hi), default, travel);
+    let y = |v: f32| {
+        let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+        rect.bottom() - CAP_H * 0.5 - t * travel
+    };
+    let painter = ui.painter();
+    let cx = rect.center().x;
+    let groove = Rect::from_center_size(rect.center(), vec2(3.0, rect.height()));
+    painter.rect_filled(groove, CornerRadius::same(1), palette.bg_deep);
+    painter.line_segment(
+        [pos2(cx - 8.0, y(default)), pos2(cx + 8.0, y(default))],
+        Stroke::new(1.0, palette.line_subtle),
+    );
+    let cap_rect = Rect::from_center_size(pos2(cx, y(value)), vec2(rect.width() - 4.0, CAP_H));
+    let fill = if response.hovered() || response.dragged() {
+        cap
+    } else {
+        cap.gamma_multiply(0.85)
+    };
+    painter.rect_filled(cap_rect, CornerRadius::same(3), palette.bg_surface);
+    painter.rect_filled(cap_rect, CornerRadius::same(3), fill);
+    painter.line_segment(
+        [
+            cap_rect.left_center() + vec2(3.0, 0.0),
+            cap_rect.right_center() - vec2(3.0, 0.0),
+        ],
+        Stroke::new(1.5, palette.bg_deep),
+    );
+    (response, edit)
+}
+
+/// A small lettered switch (M, S, FX), filled with `on_color` while on.
+pub fn chip(
+    ui: &mut Ui,
+    palette: &Palette,
+    label: &str,
+    on: bool,
+    on_color: Color32,
+    size: egui::Vec2,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if on {
+        on_color.gamma_multiply(0.85)
+    } else if response.hovered() {
+        palette.line_subtle
+    } else {
+        palette.bg_surface
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(9.5),
+        if on {
+            palette.bg_base
+        } else {
+            palette.text_muted
+        },
+    );
+    response
+}
+
+/// An on/off light: a filled dot while on, a hollow ring while off.
+pub fn power(ui: &mut Ui, palette: &Palette, on: bool, size: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let painter = ui.painter();
+    let r = size * 0.28;
+    if response.hovered() {
+        painter.circle_filled(rect.center(), size * 0.5, palette.line_subtle);
+    }
+    if on {
+        painter.circle_filled(
+            rect.center(),
+            size * 0.42,
+            palette.accent_pulse.gamma_multiply(0.3),
+        );
+        painter.circle_filled(rect.center(), r, palette.accent_ion);
+    } else {
+        painter.circle_stroke(rect.center(), r, Stroke::new(1.5, palette.text_muted));
+    }
+    response
+}
+
+/// A minimal 270° arc knob. Drag vertically to change; double-click resets to `default`.
+pub fn knob(
+    ui: &mut Ui,
+    palette: &Palette,
+    value: f32,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+    diameter: f32,
+) -> (Response, KnobEdit) {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(diameter, diameter), Sense::click_and_drag());
+    let (lo, hi) = (*range.start(), *range.end());
+    let edit = drag_edit(ui, &response, value, (lo, hi), default, 150.0);
 
     let t = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
     let c = rect.center();
@@ -219,6 +332,8 @@ pub enum Glyph {
     Graph,
     /// A magnet: snap.
     Magnet,
+    /// Chevron down: opens a menu.
+    Down,
 }
 
 /// A square icon button drawing `glyph`: no border, a subtle fill on hover; `active`
@@ -490,6 +605,13 @@ fn paint_glyph(painter: &egui::Painter, glyph: Glyph, inner: Rect, fg: Color32) 
             let s = Stroke::new(1.8, fg);
             painter.line_segment([inner.center_top(), inner.center_bottom()], s);
             painter.line_segment([inner.left_center(), inner.right_center()], s);
+        }
+        Glyph::Down => {
+            let s = Stroke::new(1.6, fg);
+            let tip = inner.center() + vec2(0.0, inner.height() * 0.25);
+            let d = vec2(inner.width() * 0.5, -inner.height() * 0.5);
+            painter.line_segment([tip, tip + d], s);
+            painter.line_segment([tip, tip + vec2(-d.x, d.y)], s);
         }
         Glyph::Graph => {
             let w = inner.width() / 4.0;

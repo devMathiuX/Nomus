@@ -306,7 +306,7 @@ fn stems_split_the_mix_by_mixer_track() {
     muted.mute = true;
     Command::SetMixerTrack {
         index: 3,
-        track: muted,
+        track: Box::new(muted),
     }
     .apply(&mut p)
     .unwrap();
@@ -411,6 +411,39 @@ fn automated_volume_shapes_the_render() {
     // The snare note starts at tick 36 (frame 9000), so look before it.
     assert!(peak(0, 8_000) < 1e-4, "muted first kick");
     assert!(peak(24_000, 30_000) > 0.05, "audible second kick");
+}
+
+#[test]
+fn audio_clips_feed_their_tracks_insert() {
+    let mut p = project();
+    let audio = |track| {
+        let path = "voice.wav".into();
+        clip(track, 0, 16, ClipSource::Audio { path })
+    };
+    p.playlist.clips = vec![audio(0), audio(1)];
+    Command::SetPlaylistTrack {
+        track: 1,
+        settings: nomus_core::PlaylistTrack {
+            insert: 3,
+            ..Default::default()
+        },
+    }
+    .apply(&mut p)
+    .unwrap();
+    let voice = Arc::new(SampleData {
+        left: vec![0.5; 10],
+        right: vec![0.5; 10],
+        sample_rate: 48_000,
+    });
+    let plan = RenderPlan::compile_song(&p, &|_| Some(voice.clone()));
+    let inserts: Vec<u8> = plan
+        .channels
+        .iter()
+        .filter(|c| !c.clips.is_empty())
+        .map(|c| c.insert)
+        .collect();
+    assert_eq!(inserts, [0, 3]);
+    assert!(plan.stem_tracks().contains(&3), "exported as its own stem");
 }
 
 #[test]

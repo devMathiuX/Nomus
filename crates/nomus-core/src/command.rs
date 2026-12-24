@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::model::{
-    Channel, ChannelId, Clip, Color, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM, MIXER_INSERTS,
-    MixerTrack, Note, NoteRow, PLAYLIST_TRACKS, Pattern, PatternId, PlaylistTrack, Project, Step,
-    StepRow, TimeSignature, normalize_clips, normalize_notes, variation_label,
+    Channel, ChannelId, Clip, Color, FX_SLOTS, Instrument, MAX_BPM, MAX_STEPS, MIN_BPM,
+    MIXER_INSERTS, MixerTrack, Note, NoteRow, PLAYLIST_TRACKS, Pattern, PatternId, PlaylistTrack,
+    Project, Step, StepRow, TimeSignature, normalize_clips, normalize_notes, variation_label,
 };
 
 /// Reasons a command can be rejected. A rejected command leaves the project untouched.
@@ -143,7 +143,17 @@ pub enum Command {
         /// Mixer track number.
         index: u8,
         /// New settings (sanitized).
-        track: MixerTrack,
+        track: Box<MixerTrack>,
+    },
+    /// Move an effect within its mixer track's chain. The effects in between shift by one
+    /// slot, and automation of plugin parameters follows its plugin.
+    MoveEffect {
+        /// Mixer track number (`0` = master).
+        track: u8,
+        /// Slot the effect is in.
+        from: u8,
+        /// Slot it goes to.
+        to: u8,
     },
     /// Set the master limiter ceiling in dBFS (clamped to −24..0).
     SetLimiterCeiling(f32),
@@ -556,7 +566,36 @@ impl Command {
                     .ok_or(CoreError::UnknownInsert(index))?;
                 Self::SetMixerTrack {
                     index,
-                    track: std::mem::replace(slot, track.sanitized()),
+                    track: Box::new(std::mem::replace(slot, track.sanitized())),
+                }
+            }
+            Self::MoveEffect { track, from, to } => {
+                let worst = from.max(to);
+                if usize::from(worst) >= FX_SLOTS {
+                    return Err(CoreError::OutOfRange(u32::from(worst)));
+                }
+                project
+                    .mixer
+                    .track_mut(track)
+                    .ok_or(CoreError::UnknownInsert(track))?
+                    .move_effect(usize::from(from), usize::from(to));
+                for clip in &mut project.playlist.clips {
+                    clip.remap_slot(track, |s| {
+                        if s == from {
+                            to
+                        } else if from < s && s <= to {
+                            s - 1
+                        } else if to <= s && s < from {
+                            s + 1
+                        } else {
+                            s
+                        }
+                    });
+                }
+                Self::MoveEffect {
+                    track,
+                    from: to,
+                    to: from,
                 }
             }
             Self::SetLimiterCeiling(db) => {
@@ -581,6 +620,9 @@ impl Command {
             Self::SetPlaylistTrack { track, settings } => {
                 if track >= PLAYLIST_TRACKS {
                     return Err(CoreError::OutOfRange(u32::from(track)));
+                }
+                if settings.insert > MIXER_INSERTS {
+                    return Err(CoreError::UnknownInsert(settings.insert));
                 }
                 let tracks = &mut project.playlist.tracks;
                 if tracks.len() <= usize::from(track) {
