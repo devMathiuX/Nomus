@@ -35,34 +35,6 @@ function Shot($n) {
   $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$pwd\out\$n.png")
 }
-$p = Start-Process "$dir\nomus.exe" -PassThru -RedirectStandardError out\err.txt -RedirectStandardOutput out\log.txt
-Start-Sleep 15; $p.Refresh(); $h = $p.MainWindowHandle
-function Rect { $r = New-Object RECT; [U]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
-function Say($n) { Start-Sleep -m 1200; $r = Rect; "{0}: {1},{2} {3}x{4} max={5} min={6}" -f $n, $r.L, $r.T, ($r.R - $r.L), ($r.B - $r.T), [U]::IsZoomed($h), [U]::IsIconic($h) }
-function Btn($f) { [U]::mouse_event($f, 0, 0, 0, [UIntPtr]::Zero) }
-function Click([int]$x, [int]$y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 400; Btn 2; Start-Sleep -m 60; Btn 4 }
-function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
-  [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 500; Btn 2; Start-Sleep -m 150
-  1..10 | % { [U]::SetCursorPos([int]($x + $dx * $_ / 10), [int]($y + $dy * $_ / 10)) | Out-Null; Start-Sleep -m 200 }
-  Btn 4
-}
-"screen: $([System.Windows.Forms.SystemInformation]::VirtualScreen)  title: $($p.MainWindowTitle)"
-"window icons: big=$([U]::SendMessage($h, 0x7F, [IntPtr]1, [IntPtr]0)) small=$([U]::SendMessage($h, 0x7F, [IntPtr]0, [IntPtr]0))"
-[U]::SetForegroundWindow($h) | Out-Null; Say "start"; Shot "1-start"
-$r = Rect; Drag ($r.L + 850) ($r.T + 22) 200 150; Say "bar drag 200,150"
-$r = Rect; Drag ($r.L + 3) ($r.T + 300) 80 0; Say "left edge +80"
-$r = Rect; Drag ($r.R - 3) ($r.T + 3) -60 30; Say "NE corner -60,+30"
-$r = Rect; Drag ($r.L + 400) ($r.B - 3) 0 -50; Say "bottom edge -50"
-Shot "2-resized"
-$r = Rect; Click ($r.R - 69) ($r.T + 22); Say "maximize"; $r = Rect; [U]::SetCursorPos($r.R - 25, 22) | Out-Null; Start-Sleep 1; Shot "3-maximized"
-Click (1920 - 69) 20; Say "restore"
-$r = Rect; Click ($r.L + 640) ($r.T + 22); Start-Sleep -m 40; Btn 2; Btn 4; Say "double click"
-[U]::ShowWindow($h, 9) | Out-Null; Say "restored"
-$r = Rect; Click ($r.R - 115) ($r.T + 22); Say "minimize"; Shot "4-taskbar"
-[U]::ShowWindow($h, 9) | Out-Null; Say "back"
-$r = Rect; Click ($r.R - 23) ($r.T + 22); Start-Sleep 3; "closed: $($p.HasExited)"
-Get-Content out\err.txt, out\log.txt | Select-Object -Last 15
-
 function BarShot($n) {
   $i = New-Object System.Drawing.Bitmap 900, 60
   $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(500, 1020, 0, 0, $i.Size); $i.Save("$pwd\out\bar-$n.png")
@@ -76,10 +48,16 @@ function Probe($n, $exe) {
   }
   BarShot $n; $q.CloseMainWindow() | Out-Null; Start-Sleep 2; if (!$q.HasExited) { $q.Kill() }
 }
-Probe "installed" "$dir\nomus.exe"
+
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$src = 'using System.Windows.Forms; class P { [System.STAThread] static void Main(string[] a) { var f = new Form { Text = "ctl", Width = 600, Height = 300 }; if (IC) f.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); Application.Run(f); } }'
+mkdir C:\ctl | Out-Null
+$git = (Get-ChildItem "C:\Program Files\Git" -Recurse -Filter git-for-windows.ico | Select-Object -First 1).FullName; "git ico: $git"
+foreach ($c in @(@("ctlnomus", "$pwd\assets\brand\icons\nomus.ico", "true"), @("ctlgit", $git, "true"), @("ctlgitnowin", $git, "false"))) {
+  $src.Replace("IC)", $c[2] + ")") | Set-Content C:\ctl\s.cs
+  & $csc /nologo /target:winexe "/win32icon:$($c[1])" "/out:C:\ctl\$($c[0]).exe" C:\ctl\s.cs
+  Probe $c[0] "C:\ctl\$($c[0]).exe"
+}
 mkdir C:\other | Out-Null; Copy-Item "$dir\nomus.exe" C:\other\nomus2.exe
 Probe "copy" "C:\other\nomus2.exe"
-Stop-Process -Name explorer -Force; Start-Sleep 12
-Probe "installed-after-explorer" "$dir\nomus.exe"
-Probe "copy-after-explorer" "C:\other\nomus2.exe"
 Shot "5-desktop"
