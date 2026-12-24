@@ -749,6 +749,26 @@ pub const CLIP_GAIN_MIN: i16 = -600;
 /// Loudest clip gain, in tenths of a dB (+12 dB).
 pub const CLIP_GAIN_MAX: i16 = 120;
 
+/// The part of a [`Clip`]'s position smaller than a step, in ticks (each less than
+/// [`TICKS_PER_STEP`]). Always zero for pattern and automation clips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClipFine {
+    /// Ticks after [`Clip::start`].
+    pub start: u8,
+    /// Ticks on top of [`Clip::length`].
+    pub length: u8,
+    /// Ticks on top of [`Clip::offset`].
+    pub offset: u8,
+}
+
+impl ClipFine {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+    fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A clip on the Playlist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Clip {
@@ -765,6 +785,11 @@ pub struct Clip {
     /// trimming its left edge moves this.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub offset: u32,
+    /// Ticks past the whole steps above, for audio clips cut between two steps. Read and
+    /// write positions through [`Clip::start_tick`], [`Clip::end_tick`],
+    /// [`Clip::length_ticks`], [`Clip::offset_ticks`] and [`Clip::place`].
+    #[serde(default, skip_serializing_if = "ClipFine::is_zero")]
+    pub fine: ClipFine,
     /// Fade-in length of an audio clip, in ticks ([`TICKS_PER_STEP`] per step).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub fade_in: u32,
@@ -801,9 +826,49 @@ impl Clip {
         }
     }
 
-    /// First step after the clip.
+    /// First step after the clip (a step the clip only partly covers counts as its own).
     pub fn end(&self) -> u32 {
-        self.start.saturating_add(self.length)
+        u32::try_from(self.end_tick().div_ceil(u64::from(TICKS_PER_STEP))).unwrap_or(u32::MAX)
+    }
+
+    /// Start, in ticks from the song start.
+    pub fn start_tick(&self) -> u64 {
+        ticks(self.start, self.fine.start)
+    }
+
+    /// Length in ticks.
+    pub fn length_ticks(&self) -> u64 {
+        ticks(self.length, self.fine.length)
+    }
+
+    /// First tick after the clip.
+    pub fn end_tick(&self) -> u64 {
+        self.start_tick() + self.length_ticks()
+    }
+
+    /// Where in its source the clip starts, in ticks.
+    pub fn offset_ticks(&self) -> u64 {
+        ticks(self.offset, self.fine.offset)
+    }
+
+    /// Whether the clip can start and end between two steps (audio can; patterns and
+    /// automation stay on the step grid).
+    pub fn is_fine(&self) -> bool {
+        matches!(self.source, ClipSource::Audio { .. })
+    }
+
+    /// Sets the start, length and source offset, in ticks.
+    pub fn place(&mut self, start: u64, length: u64, offset: u64) {
+        let split = |t: u64| {
+            let step = u64::from(TICKS_PER_STEP);
+            (
+                u32::try_from(t / step).unwrap_or(u32::MAX),
+                (t % step) as u8,
+            )
+        };
+        (self.start, self.fine.start) = split(start);
+        (self.length, self.fine.length) = split(length);
+        (self.offset, self.fine.offset) = split(offset);
     }
 
     /// The clip gain as a linear factor.
@@ -811,31 +876,98 @@ impl Clip {
         10f32.powf(f32::from(self.gain.clamp(CLIP_GAIN_MIN, CLIP_GAIN_MAX)) / 200.0)
     }
 
-    /// Splits the clip at song step `at` (strictly inside it) into a left and a right
-    /// part. The right part continues the source where the left one stops; the left part
-    /// keeps the fade-in and the right part the fade-out.
+    /// Splits the clip at song step `at`. See [`Clip::split_at_tick`].
     pub fn split(&self, at: u32) -> Option<(Self, Self)> {
-        if at <= self.start || at >= self.end() {
+        self.split_at_tick(ticks(at, 0))
+    }
+
+    /// Splits the clip at song tick `at` (strictly inside it, and on a step unless
+    /// [`Clip::is_fine`]) into a left and a right part. The right part continues the
+    /// source where the left one stops; the left part keeps the fade-in and the right
+    /// part the fade-out.
+    pub fn split_at_tick(&self, at: u64) -> Option<(Self, Self)> {
+        if at <= self.start_tick() || at >= self.end_tick() {
             return None;
         }
-        let cut = at - self.start;
-        let left = Self {
-            length: cut,
+        if !self.is_fine() && !at.is_multiple_of(u64::from(TICKS_PER_STEP)) {
+            return None;
+        }
+        let cut = at - self.start_tick();
+        let rest = self.length_ticks() - cut;
+        let clamp = |fade: u32, len: u64| u64::from(fade).min(len) as u32;
+        let mut left = Self {
             fade_out: 0,
-            fade_in: self.fade_in.min(cut * TICKS_PER_STEP),
+            fade_in: clamp(self.fade_in, cut),
             ..self.clone()
         };
-        let right_len = self.length - cut;
-        let right = Self {
-            start: at,
-            length: right_len,
-            offset: self.offset.saturating_add(cut),
+        left.place(self.start_tick(), cut, self.offset_ticks());
+        let mut right = Self {
             fade_in: 0,
-            fade_out: self.fade_out.min(right_len * TICKS_PER_STEP),
+            fade_out: clamp(self.fade_out, rest),
             ..self.clone()
         };
+        right.place(at, rest, self.offset_ticks() + cut);
+        if let (
+            ClipSource::Automation { points: before, .. },
+            ClipSource::Automation { points: after, .. },
+        ) = (&mut left.source, &mut right.source)
+        {
+            // Curves have no offset: each part gets its own points, with the value at
+            // the cut on both sides so the curve keeps its shape.
+            let cut = u32::try_from(cut).unwrap_or(u32::MAX);
+            let whole = std::mem::take(before);
+            (*before, *after) = split_points(&whole, cut);
+            right.offset = self.offset;
+        }
         Some((left, right))
     }
+}
+
+/// `steps` plus `fine` ticks, in ticks.
+fn ticks(steps: u32, fine: u8) -> u64 {
+    u64::from(steps) * u64::from(TICKS_PER_STEP) + u64::from(fine)
+}
+
+/// Splits a curve (sorted points) at tick `cut` > 0; the second part starts at tick 0.
+fn split_points(
+    points: &[AutomationPoint],
+    cut: u32,
+) -> (Vec<AutomationPoint>, Vec<AutomationPoint>) {
+    let at = points.partition_point(|p| p.tick < cut);
+    let mut left = points[..at].to_vec();
+    let mut right: Vec<AutomationPoint> = points[at..]
+        .iter()
+        .map(|p| AutomationPoint {
+            tick: p.tick - cut,
+            value: p.value,
+        })
+        .collect();
+    let value_at = |tick: u32| {
+        let next = points.partition_point(|p| p.tick <= tick);
+        match (next.checked_sub(1).map(|i| points[i]), points.get(next)) {
+            (Some(a), Some(b)) => {
+                let f = f64::from(tick - a.tick) / f64::from(b.tick - a.tick).max(1.0);
+                let v = f64::from(a.value) + (f64::from(b.value) - f64::from(a.value)) * f;
+                Some(v.round() as u16)
+            }
+            (Some(a), None) => Some(a.value),
+            (None, b) => b.map(|b| b.value),
+        }
+    };
+    if right.first().is_none_or(|p| p.tick > 0)
+        && let Some(value) = value_at(cut)
+    {
+        right.insert(0, AutomationPoint { tick: 0, value });
+    }
+    if left.last().is_none_or(|p| p.tick < cut - 1)
+        && let Some(value) = value_at(cut - 1)
+    {
+        left.push(AutomationPoint {
+            tick: cut - 1,
+            value,
+        });
+    }
+    (left, right)
 }
 
 /// One Playlist track's name and switches.
@@ -889,14 +1021,26 @@ impl Playlist {
 /// Sorts clips canonically and clamps their fields to valid ranges.
 pub fn normalize_clips(clips: &mut Vec<Clip>) {
     for c in clips.iter_mut() {
-        c.length = c.length.max(1);
+        let max = TICKS_PER_STEP as u8 - 1;
+        c.fine = if c.is_fine() {
+            ClipFine {
+                start: c.fine.start.min(max),
+                length: c.fine.length.min(max),
+                offset: c.fine.offset.min(max),
+            }
+        } else {
+            ClipFine::default()
+        };
+        if c.fine.length == 0 {
+            c.length = c.length.max(1);
+        }
         c.track = c.track.min(PLAYLIST_TRACKS - 1);
         c.gain = c.gain.clamp(CLIP_GAIN_MIN, CLIP_GAIN_MAX);
-        let ticks = c.length.saturating_mul(TICKS_PER_STEP);
+        let ticks = u32::try_from(c.length_ticks()).unwrap_or(u32::MAX);
         c.fade_in = c.fade_in.min(ticks);
         c.fade_out = c.fade_out.min(ticks - c.fade_in);
     }
-    clips.sort_by_key(|a| (a.track, a.start, a.length));
+    clips.sort_by_key(|a| (a.track, a.start_tick(), a.length_ticks()));
     clips.dedup();
 }
 

@@ -144,7 +144,7 @@ fn audio_clips_become_one_shot_sampler_channels() {
         (n.start, n.length),
         (4 * TICKS_PER_STEP, 8 * TICKS_PER_STEP)
     );
-    assert_eq!(audio.clip_offset, Some(0));
+    assert_eq!(audio.clips[0].offset, 0);
 
     // Starting inside the clip (the song position marker at step 6) plays the file from
     // the matching point: 2 steps at 120 BPM = 0.25 s = 12 000 frames.
@@ -154,7 +154,7 @@ fn audio_clips_become_one_shot_sampler_channels() {
     let audio = plan.channels.last().unwrap();
     let n = audio.notes[0];
     assert_eq!((n.start, n.length), (0, 6 * TICKS_PER_STEP));
-    assert_eq!(audio.clip_offset, Some(12_000));
+    assert_eq!(audio.clips[0].offset, 12_000);
 }
 
 #[test]
@@ -183,10 +183,10 @@ fn sliced_audio_clips_keep_gain_fades_and_their_place_in_the_file() {
     let plan = RenderPlan::compile_song(&p, &|_| Some(sample.clone()));
     let audio = plan.channels.last().unwrap();
     // 4 steps into the file at 120 BPM = 0.5 s = 24 000 frames.
-    assert_eq!(audio.clip_offset, Some(24_000));
+    assert_eq!(audio.clips[0].offset, 24_000);
     assert!((audio.gain_l - 0.501).abs() < 0.01, "{}", audio.gain_l);
-    assert_eq!(audio.clip_fade.fade_out, 48);
-    assert_eq!(audio.clip_fade.total, 12 * TICKS_PER_STEP);
+    assert_eq!(audio.clips[0].fade_out, 48);
+    assert_eq!(audio.clips[0].total, 12 * TICKS_PER_STEP);
 }
 
 #[test]
@@ -411,4 +411,72 @@ fn automated_volume_shapes_the_render() {
     // The snare note starts at tick 36 (frame 9000), so look before it.
     assert!(peak(0, 8_000) < 1e-4, "muted first kick");
     assert!(peak(24_000, 30_000) > 0.05, "audible second kick");
+}
+
+#[test]
+fn many_small_pieces_share_a_channel_and_sound_like_the_uncut_clip() {
+    use nomus_engine::render_offline;
+    let sample = Arc::new(SampleData {
+        left: (0..96_000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect(),
+        right: (0..96_000).map(|i| (i as f32 * 0.01).sin() * 0.5).collect(),
+        sample_rate: 48_000,
+    });
+    let whole = clip(
+        0,
+        0,
+        12,
+        ClipSource::Audio {
+            path: "loop.wav".into(),
+        },
+    );
+    // Cut every 2 ticks: 143 cuts, more pieces than the engine has channels.
+    let mut pieces = Vec::new();
+    let mut rest = whole.clone();
+    for at in (2..12 * u64::from(TICKS_PER_STEP)).step_by(2) {
+        let (a, b) = rest.split_at_tick(at).unwrap();
+        pieces.push(a);
+        rest = b;
+    }
+    pieces.push(rest);
+    assert!(pieces.len() > nomus_engine::MAX_CHANNELS);
+    let render = |clips: Vec<nomus_core::Clip>| {
+        let mut p = project();
+        p.bpm = 97.0;
+        Command::SetClips(clips).apply(&mut p).unwrap();
+        let plan = RenderPlan::compile_song(&p, &|_| Some(sample.clone()));
+        assert_eq!(plan.channels.len(), p.channels.len() + 1);
+        render_offline(plan, 48_000.0, 90_000, 256)
+    };
+    let (a, b) = (render(vec![whole]), render(pieces));
+    let worst = a.0.iter().zip(&b.0).map(|(x, y)| (x - y).abs());
+    let worst = worst.fold(0.0f32, f32::max);
+    assert!(a.0.iter().any(|v| v.abs() > 0.1), "it makes sound");
+    assert!(worst < 0.02, "{worst}");
+}
+
+#[test]
+fn cutting_an_automation_clip_keeps_its_curve() {
+    use nomus_core::{AutomationPoint, AutomationTarget};
+    let mut p = project();
+    let point = |tick, value| AutomationPoint { tick, value };
+    let whole = clip(
+        0,
+        0,
+        16,
+        ClipSource::Automation {
+            target: AutomationTarget::MixerVolume(1),
+            points: vec![point(0, 0), point(384, 1000)],
+        },
+    );
+    let (left, right) = whole.split(4).unwrap();
+    assert_eq!(right.start, 4);
+    let ClipSource::Automation { points, .. } = &right.source else {
+        panic!("automation");
+    };
+    assert_eq!(points[..], [point(0, 250), point(288, 1000)]);
+    Command::SetClips(vec![left, right]).apply(&mut p).unwrap();
+    let plan = RenderPlan::compile_song(&p, &|_| None);
+    let curve = &plan.automation[0].volume;
+    let at = |tick: u32| curve.iter().find(|p| p.0 == tick).map(|p| p.1);
+    assert!((at(96).unwrap() - 0.25 * 1.25).abs() < 1e-3);
 }

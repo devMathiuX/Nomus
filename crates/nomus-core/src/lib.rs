@@ -16,9 +16,9 @@ pub use command::{Command, CoreError};
 pub use history::History;
 pub use model::{
     AUTOMATION_MAX, AutomationPoint, AutomationTarget, CLIP_GAIN_MAX, CLIP_GAIN_MIN, Channel,
-    ChannelId, Clip, ClipSource, Color, DEFAULT_STEPS, DrumVoice, Effect, FX_SLOTS, Instrument,
-    MAX_BPM, MAX_KEY, MAX_SENDS, MAX_STEPS, MIN_BPM, MIXER_INSERTS, Mixer, MixerTrack, Note,
-    NoteRow, Oscillator, PLAYLIST_TRACKS, Pattern, PatternId, Playlist, PlaylistTrack, PluginOwner,
-    PluginState, Project, Step, StepRow, SynthParams, TICKS_PER_STEP, TimeSignature, TrackSend,
-    Waveform, normalize_clips, normalize_notes, normalize_points, variation_label,
+    ChannelId, Clip, ClipFine, ClipSource, Color, DEFAULT_STEPS, DrumVoice, Effect, FX_SLOTS,
+    Instrument, MAX_BPM, MAX_KEY, MAX_SENDS, MAX_STEPS, MIN_BPM, MIXER_INSERTS, Mixer, MixerTrack,
+    Note, NoteRow, Oscillator, PLAYLIST_TRACKS, Pattern, PatternId, Playlist, PlaylistTrack,
+    PluginOwner, PluginState, Project, Step, StepRow, SynthParams, TICKS_PER_STEP, TimeSignature,
+    TrackSend, Waveform, normalize_clips, normalize_notes, normalize_points, variation_label,
 };
