@@ -42,6 +42,11 @@
     <keyword>beat</keyword>
   </keywords>
   <releases>
+    <release version="0.5.0" date="2026-12-24">
+      <description>
+        <p>A new Mixer like FL Studio's, with ten-slot effect chains, bypass, colours and Playlist tracks routed to inserts; fine cutting in the Playlist; and, on Windows, the app logo and window buttons inside the top bar. Projects saved with this version do not open in older ones.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-19">
       <description>
         <p>VST3 plugins, Playlist tools like FL Studio (slice, fades, clip gain, clip and track mute), follow playhead, a velocity graph, Spanish language and a new look.</p>
