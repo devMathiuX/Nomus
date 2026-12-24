@@ -1,15 +1,17 @@
 //! Gives the window its icon on Windows, from the icon inside `nomus.exe`.
 //!
-//! eframe sets the icon only once the window is showing. By then the taskbar has already
-//! made its button, with the system's generic icon, and keeps that. This runs while the
-//! window is still hidden, and the multi-size `.ico` is sharper than one scaled image.
+//! eframe answers for its icon only through window messages. While Nomus starts it is too
+//! busy to answer, so the taskbar gives up and keeps the system's generic icon. The icon of
+//! the window's class needs no answer: Windows reads it directly. The `.ico` also has every
+//! size, which is sharper than one scaled image.
 
 use eframe::egui_wgpu::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON,
-    SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+    GCLP_HICON, GCLP_HICONSM, GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+    LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, SetClassLongPtrW,
+    WM_SETICON,
 };
 
 /// Resource id `winresource` gives to the icon in `build.rs`.
@@ -24,9 +26,9 @@ pub fn set(window: &impl HasWindowHandle) {
         return;
     };
     let hwnd = handle.hwnd.get() as HWND;
-    for (kind, cx, cy) in [
-        (ICON_BIG, SM_CXICON, SM_CYICON),
-        (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+    for (kind, class, cx, cy) in [
+        (ICON_BIG, GCLP_HICON, SM_CXICON, SM_CYICON),
+        (ICON_SMALL, GCLP_HICONSM, SM_CXSMICON, SM_CYSMICON),
     ] {
         // SAFETY: `hwnd` is a live window of this thread. The icon is loaded from this
         // executable by integer id, and `LR_SHARED` leaves its lifetime to the system.
@@ -43,6 +45,7 @@ pub fn set(window: &impl HasWindowHandle) {
                 tracing::warn!("the executable has no icon {ICON_ID}");
                 return;
             }
+            SetClassLongPtrW(hwnd, class, icon as isize);
             SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
         }
     }

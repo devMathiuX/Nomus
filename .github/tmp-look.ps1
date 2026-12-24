@@ -49,15 +49,9 @@ function Probe($n, $exe) {
   BarShot $n; $q.CloseMainWindow() | Out-Null; Start-Sleep 2; if (!$q.HasExited) { $q.Kill() }
 }
 
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$src = 'using System.Windows.Forms; class P { [System.STAThread] static void Main(string[] a) { var f = new Form { Text = "ctl", Width = 600, Height = 300 }; if (IC) f.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); Application.Run(f); } }'
-mkdir C:\ctl | Out-Null
-$git = (Get-ChildItem "C:\Program Files\Git" -Recurse -Filter git-for-windows.ico | Select-Object -First 1).FullName; "git ico: $git"
-foreach ($c in @(@("ctlnomus", "$pwd\assets\brand\icons\nomus.ico", "true"), @("ctlgit", $git, "true"), @("ctlgitnowin", $git, "false"))) {
-  $src.Replace("IC)", $c[2] + ")") | Set-Content C:\ctl\s.cs
-  & $csc /nologo /target:winexe "/win32icon:$($c[1])" "/out:C:\ctl\$($c[0]).exe" C:\ctl\s.cs
-  Probe $c[0] "C:\ctl\$($c[0]).exe"
-}
+"git ico"
 mkdir C:\other | Out-Null; Copy-Item "$dir\nomus.exe" C:\other\nomus2.exe
 Probe "copy" "C:\other\nomus2.exe"
-Shot "5-desktop"
+Probe "copy-again" "C:\other\nomus2.exe"
+Probe "installed" "$dir\nomus.exe"
+$p = Start-Process "$dir\nomus.exe" -PassThru; Start-Sleep 8; Shot "5-desktop"
