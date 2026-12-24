@@ -16,6 +16,7 @@ public static class U {
 }
 "@
 [U]::SetProcessDPIAware() | Out-Null
+Set-DisplayResolution -Width 1920 -Height 1080 -Force
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
 if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
@@ -39,10 +40,10 @@ Start-Sleep 15; $p.Refresh(); $h = $p.MainWindowHandle
 function Rect { $r = New-Object RECT; [U]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
 function Say($n) { Start-Sleep -m 1200; $r = Rect; "{0}: {1},{2} {3}x{4} max={5} min={6}" -f $n, $r.L, $r.T, ($r.R - $r.L), ($r.B - $r.T), [U]::IsZoomed($h), [U]::IsIconic($h) }
 function Btn($f) { [U]::mouse_event($f, 0, 0, 0, [UIntPtr]::Zero) }
-function Click($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 400; Btn 2; Start-Sleep -m 60; Btn 4 }
-function Drag($x, $y, $dx, $dy) {
+function Click([int]$x, [int]$y) { [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 400; Btn 2; Start-Sleep -m 60; Btn 4 }
+function Drag([int]$x, [int]$y, [int]$dx, [int]$dy) {
   [U]::SetCursorPos($x, $y) | Out-Null; Start-Sleep -m 500; Btn 2; Start-Sleep -m 150
-  1..10 | % { [U]::SetCursorPos($x + $dx * $_ / 10, $y + $dy * $_ / 10) | Out-Null; Start-Sleep -m 60 }
+  1..10 | % { [U]::SetCursorPos([int]($x + $dx * $_ / 10), [int]($y + $dy * $_ / 10)) | Out-Null; Start-Sleep -m 60 }
   Btn 4
 }
 "screen: $([System.Windows.Forms.SystemInformation]::VirtualScreen)  title: $($p.MainWindowTitle)"

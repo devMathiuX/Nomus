@@ -29,6 +29,10 @@ const RULER_H: f32 = 34.0;
 const EDGE: f32 = 6.0;
 /// Height of a clip's title bar (also where its fade handles sit).
 const TITLE_H: f32 = 16.0;
+/// Narrowest clip that shows fade handles.
+const FADE_HANDLES_W: f32 = 24.0;
+/// Closest together grid lines are drawn, in points.
+const GRID_MIN_W: f32 = 6.0;
 /// Empty bars shown after the song end, for room to drop clips.
 const SPARE_BARS: u32 = 16;
 /// Mouse and keyboard controls of the Playlist, as in FL Studio.
@@ -40,7 +44,8 @@ Delete: delete the selection · Ctrl+D: duplicate it · Alt+M: mute it\n\
 Ctrl + mouse wheel: zoom at the cursor · Page Up / Page Down: zoom\n\
 Middle button drag: move the view · wheel: scroll tracks · Shift + wheel: scroll time\n\
 Ruler: click or drag to set where playback and recording start · Ctrl + drag: loop region\n\
-Alt: ignore the snap while placing or moving\n\
+Slice: cuts on the finest lines you see, so zoom in to cut smaller · drag down: cut several tracks\n\
+Alt: ignore the snap while placing, moving or cutting\n\
 Home: back to the start · Shift+0: centre on the song position · Shift+4: show the whole song";
 /// Horizontal zoom limits, in points per step.
 const ZOOM: ZoomRange = ZoomRange {
@@ -78,7 +83,9 @@ impl Tool {
         tr(match self {
             Self::Draw => "Draw (P): click to place the selected pattern, drag clips to move them",
             Self::Select => "Select (E): click a clip to select it, drag to select several",
-            Self::Slice => "Slice (C): click a clip where it should be cut",
+            Self::Slice => {
+                "Slice (C): click where to cut, drag down to cut several tracks, Alt = cut anywhere"
+            }
             Self::Mute => "Mute (T): click a clip to mute or unmute it",
             Self::Delete => "Delete (D): click or drag over clips to delete them",
         })
@@ -88,7 +95,7 @@ impl Tool {
 /// The grid edits snap to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Snap {
-    /// No snapping (one step).
+    /// No snapping (audio moves freely, patterns by one step).
     None,
     /// A sixteenth-note step.
     Step,
@@ -126,6 +133,8 @@ enum DragKind {
     Marker,
     /// A selection box (select tool).
     Rubber,
+    /// A cut across tracks (slice tool).
+    Slice,
 }
 
 /// Where on a clip the pointer is.
@@ -199,6 +208,52 @@ fn tick_w(step_w: f32) -> f32 {
     step_w / TICKS_PER_STEP as f32
 }
 
+/// The finest grid line spacing visible at `step_w` points per step, in ticks: a quarter
+/// step when zoomed in, up to a beat when zoomed out.
+fn cut_grid(step_w: f32) -> u32 {
+    let step = TICKS_PER_STEP;
+    [step / 4, step / 2, step]
+        .into_iter()
+        .find(|t| *t as f32 * tick_w(step_w) >= GRID_MIN_W)
+        .unwrap_or(step * 4)
+}
+
+/// The song tick a cut at `tick` lands on: the nearest line of a `grid`-tick grid
+/// strictly inside `c` (`None` when it holds no line). Patterns are cut on steps.
+fn cut_tick(c: &Clip, tick: u64, grid: u32) -> Option<u64> {
+    let grid = u64::from(if c.is_fine() {
+        grid.max(1)
+    } else {
+        grid.max(TICKS_PER_STEP)
+    });
+    let first = (c.start_tick() / grid + 1) * grid;
+    let last = (c.end_tick().max(1) - 1) / grid * grid;
+    (first <= last).then(|| ((tick + grid / 2) / grid * grid).clamp(first, last))
+}
+
+/// The cuts a slice at canvas position `x` makes on the tracks from `from` to `to`: the
+/// top clip under `x` on each track, and the song tick it is cut at.
+fn cuts_at(
+    clips: &[Clip],
+    visible: &[bool],
+    step_w: f32,
+    x: f32,
+    (from, to): (u16, u16),
+    grid: u32,
+) -> Vec<(usize, u64)> {
+    if x < HEADER_W {
+        return Vec::new();
+    }
+    let tick = ((x - HEADER_W) / tick_w(step_w)).round() as u64;
+    (from.min(to)..=from.max(to))
+        .filter_map(|t| {
+            let y = RULER_H + (f32::from(t) + 0.5) * TRACK_H;
+            let (i, _) = hit(clips, visible, step_w, pos2(x, y))?;
+            Some((i, cut_tick(&clips[i], tick, grid)?))
+        })
+        .collect()
+}
+
 fn hit(clips: &[Clip], visible: &[bool], step_w: f32, p: Pos2) -> Option<(usize, Zone)> {
     clips.iter().enumerate().rev().find_map(|(i, c)| {
         if !visible[i] {
@@ -208,7 +263,7 @@ fn hit(clips: &[Clip], visible: &[bool], step_w: f32, p: Pos2) -> Option<(usize,
         if !r.contains(p) {
             return None;
         }
-        if matches!(c.source, ClipSource::Audio { .. }) && p.y < r.top() + TITLE_H {
+        if c.is_fine() && r.width() > FADE_HANDLES_W && p.y < r.top() + TITLE_H {
             let (fi, fo) = fade_handles(c, r, step_w);
             if (p.x - fi).abs() <= 6.0 {
                 return Some((i, Zone::FadeIn));
@@ -217,9 +272,11 @@ fn hit(clips: &[Clip], visible: &[bool], step_w: f32, p: Pos2) -> Option<(usize,
                 return Some((i, Zone::FadeOut));
             }
         }
-        let zone = if p.x >= r.right() - EDGE {
+        // Small pieces keep a middle to grab.
+        let edge = EDGE.min(r.width() / 4.0);
+        let zone = if p.x >= r.right() - edge {
             Zone::Right
-        } else if p.x <= r.left() + EDGE && r.width() > EDGE * 3.0 {
+        } else if p.x <= r.left() + edge && r.width() > EDGE * 2.0 {
             Zone::Left
         } else {
             Zone::Body
@@ -239,11 +296,11 @@ fn fade_handles(c: &Clip, r: Rect, step_w: f32) -> (f32, f32) {
 fn clip_rect(c: &Clip, step_w: f32) -> Rect {
     Rect::from_min_max(
         pos2(
-            HEADER_W + c.start as f32 * step_w,
+            HEADER_W + c.start_tick() as f32 * tick_w(step_w),
             RULER_H + f32::from(c.track) * TRACK_H + 2.0,
         ),
         pos2(
-            HEADER_W + c.end() as f32 * step_w,
+            HEADER_W + c.end_tick() as f32 * tick_w(step_w),
             RULER_H + f32::from(c.track + 1) * TRACK_H - 2.0,
         ),
     )
@@ -270,6 +327,7 @@ fn same_place(a: &Clip, b: &Clip) -> bool {
         && a.start == b.start
         && a.length == b.length
         && a.offset == b.offset
+        && a.fine == b.fine
         && a.source == b.source
 }
 
@@ -474,6 +532,41 @@ impl Shell {
         }
     }
 
+    /// The snap for moving and resizing clips, in ticks (1 = free).
+    fn snap_ticks(&self, alt: bool) -> u32 {
+        if alt || self.playlist.snap == Snap::None {
+            1
+        } else {
+            self.snap_steps() * TICKS_PER_STEP
+        }
+    }
+
+    /// The grid cuts land on, in ticks: the finest lines in view, or the snap when that
+    /// is finer (1 = free).
+    fn slice_grid(&self, alt: bool) -> u32 {
+        self.snap_ticks(alt).min(cut_grid(self.playlist.step_w))
+    }
+
+    /// Cuts clips in two at the given song ticks (one undo step) and selects the right
+    /// parts.
+    fn slice_clips(&mut self, cuts: &[(usize, u64)]) {
+        let mut out = self.project.playlist.clips.clone();
+        let mut gone = Vec::new();
+        let mut parts = Vec::new();
+        for &(i, at) in cuts {
+            if let Some((a, b)) = out[i].split_at_tick(at) {
+                gone.push(std::mem::replace(&mut out[i], a));
+                parts.push(b);
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        out.extend(parts.iter().cloned());
+        self.edit_clips(out, &|c| (!gone.contains(c)).then(|| c.clone()));
+        self.playlist.selected.extend(parts);
+    }
+
     /// Deletes clips as the pointer passes over them while `button` is held (FL Studio's
     /// right button, or the delete tool), as one undo step.
     fn erase_clips(
@@ -575,12 +668,15 @@ impl Shell {
 
     /// Cuts every selected clip under the song position marker in two.
     fn slice_selected_at_marker(&mut self) {
-        let at = self.playlist.marker.round() as u32;
+        let step = f64::from(TICKS_PER_STEP);
+        let fine = (self.playlist.marker * step).round() as u64;
+        let coarse = self.playlist.marker.round() as u64 * u64::from(TICKS_PER_STEP);
         let selected = self.playlist.selected.clone();
         let mut out = Vec::new();
         let mut new_sel = Vec::new();
         for c in &self.project.playlist.clips {
-            match (selected.contains(c), c.split(at)) {
+            let at = if c.is_fine() { fine } else { coarse };
+            match (selected.contains(c), c.split_at_tick(at)) {
                 (true, Some((a, b))) => {
                     new_sel.push(b.clone());
                     out.push(a);
@@ -604,17 +700,21 @@ impl Shell {
     fn duplicate_selected(&mut self) {
         let sel = &self.playlist.selected;
         let (Some(first), Some(last)) = (
-            sel.iter().map(|c| c.start).min(),
-            sel.iter().map(Clip::end).max(),
+            sel.iter().map(Clip::start_tick).min(),
+            sel.iter().map(Clip::end_tick).max(),
         ) else {
             return;
         };
-        let shift = last - first;
+        let mut shift = last - first;
+        if !sel.iter().all(Clip::is_fine) {
+            shift = shift.next_multiple_of(u64::from(TICKS_PER_STEP));
+        }
         let copies: Vec<Clip> = sel
             .iter()
-            .map(|c| Clip {
-                start: c.start + shift,
-                ..c.clone()
+            .map(|c| {
+                let mut copy = c.clone();
+                copy.place(c.start_tick() + shift, c.length_ticks(), c.offset_ticks());
+                copy
             })
             .collect();
         let mut out = self.project.playlist.clips.clone();
@@ -987,11 +1087,10 @@ impl Shell {
         let o = resp.rect.min.to_vec2();
         let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
         // Holding Alt bypasses the snap, as in FL Studio.
-        let snap = if ui.input(|i| i.modifiers.alt) {
-            1
-        } else {
-            self.snap_steps()
-        };
+        let alt = ui.input(|i| i.modifiers.alt);
+        let snap = if alt { 1 } else { self.snap_steps() };
+        let snap_ticks = self.snap_ticks(alt);
+        let slice_grid = self.slice_grid(alt);
         let step_at = |x: f32| ((x - HEADER_W) / step_w).max(0.0) as u32;
         let snapped = |x: f32| (step_at(x) + snap / 2) / snap * snap;
         let floor_snapped = |x: f32| step_at(x) / snap * snap;
@@ -1050,7 +1149,7 @@ impl Shell {
         }
 
         // Tracks (alternating, barely different rows guide the eye) and the grid: bar
-        // lines stronger than beat lines.
+        // lines stronger than beat lines, and those stronger than steps.
         let grid = |a: f32| {
             if p.dark {
                 Color32::from_white_alpha((a * 255.0) as u8)
@@ -1085,7 +1184,16 @@ impl Shell {
                     let bx = x + (k * 4) as f32 * step_w;
                     painter.line_segment(
                         [pos2(bx, RULER_H) + o, pos2(bx, content.y) + o],
-                        Stroke::new(1.0, grid(0.03)),
+                        Stroke::new(1.0, grid(0.045)),
+                    );
+                }
+            }
+            if step_w >= GRID_MIN_W * 2.0 {
+                for k in (0..bar).filter(|k| k % 4 != 0) {
+                    let sx = x + k as f32 * step_w;
+                    painter.line_segment(
+                        [pos2(sx, RULER_H) + o, pos2(sx, content.y) + o],
+                        Stroke::new(1.0, grid(0.02)),
                     );
                 }
             }
@@ -1215,6 +1323,8 @@ impl Shell {
                 self.playlist.drag = Some(start(kind, i));
             } else if tool == Tool::Select {
                 self.playlist.drag = Some(start(DragKind::Rubber, 0));
+            } else if tool == Tool::Slice {
+                self.playlist.drag = Some(start(DragKind::Slice, 0));
             }
         }
         let step_at_f = |x: f32| f64::from(((x - HEADER_W) / step_w).max(0.0));
@@ -1231,9 +1341,12 @@ impl Shell {
             rubber = Some(Rect::from_two_pos(d.origin, q));
         }
         if let (Some(d), Some(q)) = (self.playlist.drag.clone(), pointer)
-            && !matches!(d.kind, DragKind::Loop | DragKind::Marker | DragKind::Rubber)
+            && !matches!(
+                d.kind,
+                DragKind::Loop | DragKind::Marker | DragKind::Rubber | DragKind::Slice
+            )
         {
-            let moved = drag_result(&d, q, step_w, snap);
+            let moved = drag_result(&d, q, step_w, snap_ticks);
             if moved != clips {
                 let new = moved[d.index].clone();
                 self.preview_clips(moved);
@@ -1268,6 +1381,12 @@ impl Shell {
                         } else {
                             self.playlist.selected = picked;
                         }
+                    }
+                }
+                DragKind::Slice => {
+                    if let Some(q) = pointer {
+                        let tracks = (track_at(d.origin), track_at(q));
+                        self.slice_clips(&cuts_at(clips, visible, step_w, q.x, tracks, slice_grid));
                     }
                 }
                 _ => {
@@ -1342,15 +1461,9 @@ impl Shell {
                 self.playlist.selected = vec![clip];
             }
             (Tool::Select, Some((_, None))) => self.playlist.selected.clear(),
-            (Tool::Slice, Some((q, Some((i, _))))) => {
-                if let Some((a, b)) = clips[i].split(snapped(q.x).max(clips[i].start + 1)) {
-                    let mut out = clips.to_vec();
-                    out[i] = a;
-                    out.push(b.clone());
-                    let gone = clips[i].clone();
-                    self.edit_clips(out, &|c| (*c != gone).then(|| c.clone()));
-                    self.playlist.selected.push(b);
-                }
+            (Tool::Slice, Some((q, Some(_)))) => {
+                let tracks = (track_at(q), track_at(q));
+                self.slice_clips(&cuts_at(clips, visible, step_w, q.x, tracks, slice_grid));
             }
             (Tool::Mute, Some((_, Some((i, _))))) => {
                 let mut out = clips.to_vec();
@@ -1461,19 +1574,40 @@ impl Shell {
                 egui::StrokeKind::Inside,
             );
         }
-        // Slice tool: a line where the cut will go.
+        // Slice tool: the lines a cut can land on, and a line where it will go.
         if tool == Tool::Slice
-            && let Some(q) = hover
+            && let Some(q) = pointer.or(hover)
             && !in_ruler(q)
             && !in_header(q)
-            && let Some((i, _)) = hit(&clips_now, &vec![true; clips_now.len()], step_w, q)
         {
-            let x = HEADER_W + snapped(q.x) as f32 * step_w;
-            let r = clip_rect(&clips_now[i], step_w);
-            painter.line_segment(
-                [pos2(x, r.top()) + o, pos2(x, r.bottom()) + o],
-                Stroke::new(1.5, p.text_primary),
-            );
+            let from = match &self.playlist.drag {
+                Some(d) if d.kind == DragKind::Slice => track_at(d.origin),
+                _ => track_at(q),
+            };
+            let shown = vec![true; clips_now.len()];
+            let tracks = (from, track_at(q));
+            let tw = tick_w(step_w);
+            for (i, at) in cuts_at(&clips_now, &shown, step_w, q.x, tracks, slice_grid) {
+                let c = &clips_now[i];
+                let r = clip_rect(c, step_w);
+                let lines = u64::from(slice_grid.max(if c.is_fine() { 1 } else { TICKS_PER_STEP }));
+                if lines as f32 * tw >= GRID_MIN_W {
+                    let left = ((viewport.min.x.max(r.left()) - HEADER_W).max(0.0) / tw) as u64;
+                    let right = ((viewport.max.x.min(r.right()) - HEADER_W).max(0.0) / tw) as u64;
+                    for k in left / lines + 1..=right / lines {
+                        let x = HEADER_W + (k * lines) as f32 * tw;
+                        painter.line_segment(
+                            [pos2(x, r.top() + TITLE_H) + o, pos2(x, r.bottom()) + o],
+                            Stroke::new(1.0, p.text_primary.gamma_multiply(0.18)),
+                        );
+                    }
+                }
+                let x = HEADER_W + at as f32 * tw;
+                painter.line_segment(
+                    [pos2(x, r.top()) + o, pos2(x, r.bottom()) + o],
+                    Stroke::new(2.0, p.text_primary),
+                );
+            }
         }
         // Song position marker (where playback and recording start).
         let mx = HEADER_W + self.playlist.marker as f32 * step_w;
@@ -1773,7 +1907,7 @@ impl Shell {
                     viewport.translate(o).x_range(),
                     &peaks,
                     15.0 / bpm / step_w,
-                    c.offset as f32 * 15.0 / bpm,
+                    c.offset_ticks() as f32 / TICKS_PER_STEP as f32 * 15.0 / bpm,
                     c.gain_linear().min(2.0),
                     wave,
                 );
@@ -1820,7 +1954,7 @@ impl Shell {
                 );
             }
             let hovered = hover.is_some_and(|q| r.contains(q));
-            if (hovered || selected) && r.width() > 24.0 {
+            if (hovered || selected) && r.width() > FADE_HANDLES_W {
                 let (hi, ho) = fade_handles(c, r, step_w);
                 for x in [hi, ho] {
                     painter.rect_filled(
@@ -1904,50 +2038,65 @@ fn paint_waveform(
     }
 }
 
-/// The clip list a move, resize or fade drag produces when the pointer is at `q`.
+/// The clip list a move, resize or fade drag produces when the pointer is at `q`, with
+/// positions rounded to `snap` ticks.
 fn drag_result(d: &Drag, q: Pos2, step_w: f32, snap: u32) -> Vec<Clip> {
     let mut out = d.original.clone();
     let Some(c) = out.get_mut(d.index) else {
         return out;
     };
-    let delta = ((q.x - d.origin.x) / step_w).round() as i64;
-    let snap = i64::from(snap.max(1));
+    let delta = ((q.x - d.origin.x) / tick_w(step_w)).round() as i64;
+    let snap = i64::from(if c.is_fine() {
+        snap.max(1)
+    } else {
+        snap.max(TICKS_PER_STEP)
+    });
     let round = |v: i64| ((v + snap / 2).div_euclid(snap)) * snap;
-    let ticks = |px: f32| (px / tick_w(step_w)).round() as i64;
+    let (start, length, offset) = (
+        c.start_tick().cast_signed(),
+        c.length_ticks().cast_signed(),
+        c.offset_ticks().cast_signed(),
+    );
     match d.kind {
         DragKind::Move => {
-            c.start = round(i64::from(c.start) + delta).max(0) as u32;
+            c.place(
+                round(start + delta).max(0) as u64,
+                length as u64,
+                offset as u64,
+            );
             let dt = ((q.y - d.origin.y) / TRACK_H).round() as i64;
             c.track = (i64::from(c.track) + dt).clamp(0, i64::from(PLAYLIST_TRACKS - 1)) as u16;
         }
         DragKind::Resize => {
-            let end = round(i64::from(c.end()) + delta);
-            c.length = (end - i64::from(c.start)).max(snap.min(i64::from(c.length))) as u32;
+            let new = (round(start + length + delta) - start).max(snap.min(length));
+            c.place(start as u64, new as u64, offset as u64);
         }
         DragKind::ResizeLeft => {
             // The start moves, the end stays; the source never starts before its own
             // beginning.
-            let earliest = i64::from(c.start) - i64::from(c.offset);
-            let start = round(i64::from(c.start) + delta)
-                .max(earliest)
+            let shortest = if c.is_fine() {
+                1
+            } else {
+                i64::from(TICKS_PER_STEP)
+            };
+            let new = round(start + delta)
+                .max(start - offset)
                 .max(0)
-                .min(i64::from(c.end()) - 1);
-            let shift = start - i64::from(c.start);
-            c.offset = (i64::from(c.offset) + shift) as u32;
-            c.length = (i64::from(c.length) - shift) as u32;
-            c.start = start as u32;
+                .min(start + length - shortest);
+            let shift = new - start;
+            c.place(new as u64, (length - shift) as u64, (offset + shift) as u64);
         }
         DragKind::FadeIn => {
-            let total = i64::from(c.length * TICKS_PER_STEP);
-            c.fade_in = (i64::from(c.fade_in) + ticks(q.x - d.origin.x))
-                .clamp(0, total - i64::from(c.fade_out)) as u32;
+            let total = length;
+            c.fade_in =
+                (i64::from(c.fade_in) + delta).clamp(0, total - i64::from(c.fade_out)) as u32;
         }
         DragKind::FadeOut => {
-            let total = i64::from(c.length * TICKS_PER_STEP);
-            c.fade_out = (i64::from(c.fade_out) - ticks(q.x - d.origin.x))
-                .clamp(0, total - i64::from(c.fade_in)) as u32;
+            let total = length;
+            c.fade_out =
+                (i64::from(c.fade_out) - delta).clamp(0, total - i64::from(c.fade_in)) as u32;
         }
-        DragKind::Loop | DragKind::Marker | DragKind::Rubber => {}
+        DragKind::Loop | DragKind::Marker | DragKind::Rubber | DragKind::Slice => {}
     }
     out
 }
@@ -1976,7 +2125,7 @@ mod tests {
             origin: pos2(HEADER_W + 20.0 * 8.0, RULER_H + TRACK_H * 1.5),
         };
         let q = pos2(HEADER_W + 30.0 * 8.0, RULER_H + TRACK_H * 3.5);
-        let out = drag_result(&d, q, 8.0, 16);
+        let out = drag_result(&d, q, 8.0, 16 * TICKS_PER_STEP);
         assert_eq!((out[0].start, out[0].track), (32, 3));
     }
 
@@ -1988,9 +2137,14 @@ mod tests {
             index: 0,
             origin: pos2(HEADER_W + 32.0 * 8.0, RULER_H + 5.0),
         };
-        let out = drag_result(&d, pos2(0.0, RULER_H + 5.0), 8.0, 16);
+        let out = drag_result(&d, pos2(0.0, RULER_H + 5.0), 8.0, 16 * TICKS_PER_STEP);
         assert_eq!(out[0].length, 16);
-        let out = drag_result(&d, pos2(HEADER_W + 60.0 * 8.0, RULER_H), 8.0, 16);
+        let out = drag_result(
+            &d,
+            pos2(HEADER_W + 60.0 * 8.0, RULER_H),
+            8.0,
+            16 * TICKS_PER_STEP,
+        );
         assert_eq!(out[0].length, 64);
     }
 
@@ -2025,10 +2179,15 @@ mod tests {
             index: 0,
             origin: pos2(HEADER_W + 16.0 * 8.0, RULER_H + TRACK_H * 1.5),
         };
-        let out = drag_result(&d, pos2(HEADER_W + 24.0 * 8.0, RULER_H), 8.0, 4);
+        let out = drag_result(
+            &d,
+            pos2(HEADER_W + 24.0 * 8.0, RULER_H),
+            8.0,
+            4 * TICKS_PER_STEP,
+        );
         assert_eq!((out[0].start, out[0].length, out[0].offset), (24, 24, 8));
         // Never before the start of the file.
-        let out = drag_result(&d, pos2(HEADER_W, RULER_H), 8.0, 4);
+        let out = drag_result(&d, pos2(HEADER_W, RULER_H), 8.0, 4 * TICKS_PER_STEP);
         assert_eq!((out[0].start, out[0].offset), (16, 0));
     }
 
@@ -2041,9 +2200,14 @@ mod tests {
             origin: pos2(HEADER_W + 4.0, RULER_H + TRACK_H + 6.0),
         };
         // 8 points per step = 3 ticks per point: 16 points = 48 ticks.
-        let out = drag_result(&d, pos2(HEADER_W + 20.0, RULER_H), 8.0, 16);
+        let out = drag_result(&d, pos2(HEADER_W + 20.0, RULER_H), 8.0, 16 * TICKS_PER_STEP);
         assert_eq!(out[0].fade_in, 48);
-        let out = drag_result(&d, pos2(HEADER_W + 9999.0, RULER_H), 8.0, 16);
+        let out = drag_result(
+            &d,
+            pos2(HEADER_W + 9999.0, RULER_H),
+            8.0,
+            16 * TICKS_PER_STEP,
+        );
         assert_eq!(
             out[0].fade_in,
             16 * TICKS_PER_STEP,
@@ -2053,8 +2217,55 @@ mod tests {
             kind: DragKind::FadeOut,
             ..d
         };
-        let out = drag_result(&d, pos2(HEADER_W - 12.0, RULER_H), 8.0, 16);
+        let out = drag_result(&d, pos2(HEADER_W - 12.0, RULER_H), 8.0, 16 * TICKS_PER_STEP);
         assert_eq!(out[0].fade_out, 48, "dragging left lengthens the fade-out");
+    }
+
+    #[test]
+    fn cuts_land_on_the_finest_visible_lines_not_on_bars() {
+        assert_eq!(cut_grid(1.5), 4 * TICKS_PER_STEP, "zoomed out: beats");
+        assert_eq!(cut_grid(8.0), TICKS_PER_STEP, "default zoom: steps");
+        assert_eq!(cut_grid(12.0), TICKS_PER_STEP / 2);
+        assert_eq!(cut_grid(48.0), TICKS_PER_STEP / 4);
+        let step = u64::from(TICKS_PER_STEP);
+        let c = audio(0, 32);
+        assert_eq!(cut_tick(&c, 5 * step + 3, TICKS_PER_STEP), Some(5 * step));
+        assert_eq!(cut_tick(&c, 5 * step + 3, 1), Some(5 * step + 3), "free");
+        assert_eq!(cut_tick(&c, 0, TICKS_PER_STEP), Some(step), "never empty");
+        assert_eq!(cut_tick(&audio(3, 1), 3 * step, TICKS_PER_STEP), None);
+        // Patterns stay on the step grid even when cut freely.
+        assert_eq!(cut_tick(&clip(0, 16), 5 * step + 3, 1), Some(5 * step));
+    }
+
+    #[test]
+    fn slicing_with_the_default_snap_cuts_on_steps_across_tracks() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        let mut voice = audio(0, 32);
+        voice.track = 2;
+        shell.edit(Command::SetClips(vec![audio(0, 32), voice]));
+        assert_eq!(shell.playlist.snap, Snap::Bar);
+        let slice = |shell: &mut Shell, x: f32, alt: bool| {
+            let clips = shell.project.playlist.clips.clone();
+            let (w, grid) = (shell.playlist.step_w, shell.slice_grid(alt));
+            let cuts = cuts_at(&clips, &vec![true; clips.len()], w, x, (1, 2), grid);
+            shell.slice_clips(&cuts);
+        };
+        slice(&mut shell, HEADER_W + 5.0 * 8.0 + 1.0, false);
+        let starts = |s: &Shell| -> Vec<(u16, u64)> {
+            let clips = &s.project.playlist.clips;
+            clips.iter().map(|c| (c.track, c.start_tick())).collect()
+        };
+        assert_eq!(starts(&shell), [(1, 0), (1, 120), (2, 0), (2, 120)]);
+        assert_eq!(shell.playlist.selected.len(), 2, "the right parts");
+        // Alt: half a step further, in the middle of step 10.
+        slice(&mut shell, HEADER_W + 10.5 * 8.0, true);
+        assert_eq!(shell.project.playlist.clips.len(), 6);
+        let last = &shell.project.playlist.clips[2];
+        assert_eq!((last.start_tick(), last.offset_ticks()), (252, 252));
+        assert_eq!(last.end_tick(), 32 * 24);
+        assert!(shell.history.undo(&mut shell.project));
+        assert_eq!(shell.project.playlist.clips.len(), 4, "one undo step");
     }
 
     #[test]

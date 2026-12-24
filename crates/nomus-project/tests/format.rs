@@ -285,3 +285,24 @@ fn automation_clips_round_trip_and_are_cleaned_on_load() {
         "sorted, clamped, last per tick kept"
     );
 }
+
+#[test]
+fn pieces_cut_between_steps_round_trip() {
+    use nomus_core::{Clip, ClipSource};
+    let mut p = Project::with_default_kit();
+    let whole = Clip::new(
+        0,
+        0,
+        16,
+        ClipSource::Audio {
+            path: "a.wav".into(),
+        },
+    );
+    let (a, b) = whole.split_at_tick(100).unwrap();
+    p.playlist.clips = vec![a, b];
+    let text = to_string(&p).unwrap();
+    assert_eq!(from_str(&text).unwrap().playlist.clips, p.playlist.clips);
+    // Whole-step clips are written as before.
+    p.playlist.clips = vec![whole];
+    assert!(!to_string(&p).unwrap().contains("fine"));
+}

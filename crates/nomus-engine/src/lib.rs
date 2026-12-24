@@ -22,7 +22,7 @@ pub use engine::{
 };
 pub use nomus_dsp::SampleData;
 pub use plan::{
-    ClipFade, LaneTarget, MAX_CHANNELS, MAX_SONG_STEPS, MIXER_TRACKS, ParamOwner, PlanChannel,
+    LaneTarget, MAX_CHANNELS, MAX_SONG_STEPS, MIXER_TRACKS, ParamOwner, PlanChannel, PlanClip,
     PlanLane, PlanMixer, PlanNote, PlanParam, PlanTrack, PlanVoice, RenderPlan, effect_params,
 };
 pub use plugin::PluginVoice;

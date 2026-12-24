@@ -58,6 +58,8 @@ pub struct SamplerVoice {
     limit: Option<u32>,
     /// Fade-in/out envelope of an audio clip.
     fade: Option<ClipEnvelope>,
+    /// Frames left of the short fade-in of a clip that starts inside its file.
+    attack_left: u32,
 }
 
 /// Fades of an audio clip, in frames.
@@ -129,14 +131,20 @@ impl SamplerVoice {
         self.playing = true;
         self.limit = None;
         self.fade = None;
+        self.attack_left = 0;
     }
 
     /// Starts the sample `offset` frames in and stops it (with the declick fade) after
     /// `frames` frames. Used for audio clips, which start where the transport is and end
     /// at the clip's right edge.
+    ///
+    /// Starting inside the file fades in over the same few samples the previous clip
+    /// fades out, so the two pieces of a cut sound exactly like the uncut file.
     pub fn trigger_clip(&mut self, velocity: f32, offset: usize, frames: u32) {
+        self.stop();
         self.trigger(velocity);
         self.pos = offset;
+        self.attack_left = if offset > 0 { DECLICK } else { 0 };
         self.limit = Some(frames);
     }
 
@@ -180,6 +188,10 @@ impl SamplerVoice {
                 if let Some(f) = &mut self.fade {
                     g *= f.gain();
                     f.elapsed = f.elapsed.saturating_add(1);
+                }
+                if self.attack_left > 0 {
+                    g *= 1.0 - self.attack_left as f32 / DECLICK as f32;
+                    self.attack_left -= 1;
                 }
                 l = s.left[self.pos] * g;
                 r = s.right[self.pos] * g;
@@ -254,9 +266,11 @@ mod tests {
     fn clips_start_at_an_offset_and_stop_at_their_end() {
         let mut v = SamplerVoice::new(Some(ramp(1000)));
         v.trigger_clip(1.0, 100, 10);
-        let first = v.next_frame().0;
-        assert!((first - ramp(1000).left[100]).abs() < 1e-6);
-        for _ in 0..9 {
+        // A quick fade-in from silence, since the file does not start here.
+        assert!(v.next_frame().0.abs() < 1e-6);
+        let second = v.next_frame().0;
+        assert!((second - ramp(1000).left[101] / DECLICK as f32).abs() < 1e-3);
+        for _ in 0..8 {
             v.next_frame();
         }
         // The gate is over: only the declick tail remains, then silence.
@@ -264,6 +278,24 @@ mod tests {
             v.next_frame();
         }
         assert!(!v.is_active());
+    }
+
+    #[test]
+    fn a_cut_sounds_like_the_uncut_file() {
+        let sample = Arc::new(SampleData {
+            left: vec![0.5; 2000],
+            right: vec![0.5; 2000],
+            sample_rate: 48_000,
+        });
+        let mut v = SamplerVoice::new(Some(sample));
+        v.trigger_clip(1.0, 0, 500);
+        for i in 0..1500 {
+            if i == 500 {
+                v.trigger_clip(1.0, 500, 1000);
+            }
+            let (l, _) = v.next_frame();
+            assert!((l - 0.5).abs() < 1e-4, "frame {i}: {l}");
+        }
     }
 
     #[test]
