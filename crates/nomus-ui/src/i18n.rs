@@ -109,6 +109,10 @@ fn spanish(english: &str) -> Option<&'static str> {
         "Settings: language, theme, sample folders, shortcuts" => {
             "Ajustes: idioma, tema, carpetas de samples, atajos"
         }
+        "Minimize" => "Minimizar",
+        "Maximize" => "Maximizar",
+        "Restore window" => "Restaurar",
+        "Close" => "Cerrar",
         "Master peak level" => "Nivel de pico del máster",
         "No audio output device found" => "No se encontró ninguna salida de audio",
         "Play the pattern or the Playlist (L)" => "Reproducir el patrón o la Playlist (L)",

@@ -42,5 +42,8 @@ self-replace = "1"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 
+[build-dependencies]
+winresource = "0.1"
+
 [lints]
 workspace = true

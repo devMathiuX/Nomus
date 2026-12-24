@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Windows: the top bar is now the title bar. Minimize, maximize and close sit at its
+  right end, its empty parts move the window (double-click maximizes), and the project's
+  name shows in the middle.
+
+### Fixed
+
+- Windows: the Nomus logo shows on `nomus.exe`, the taskbar, the shortcuts and `.nomus`
+  files.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

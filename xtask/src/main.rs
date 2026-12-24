@@ -283,7 +283,12 @@ fn rasterize_icons(dir: &Path, icon_svg: &str) -> Result<()> {
     for size in [16u32, 24, 32, 48, 64, 128, 256] {
         let img =
             ico::IconImage::from_rgba_data(size, size, straight_rgba(&render(icon_svg, size)?));
-        ico.add_entry(ico::IconDirEntry::encode(&img)?);
+        // Windows expects bitmaps at the small sizes and PNG only at 256 px.
+        ico.add_entry(if size < 256 {
+            ico::IconDirEntry::encode_as_bmp(&img)?
+        } else {
+            ico::IconDirEntry::encode_as_png(&img)?
+        });
     }
     ico.write(fs::File::create(icons.join("nomus.ico"))?)?;
 

@@ -1,0 +1,24 @@
+name: tmp windows window
+on:
+  push:
+    branches: [claude/project-thread-518v8w]
+jobs:
+  look:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p nomus-app
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      - name: Install and look
+        shell: pwsh
+        run: ./.github/tmp-look.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: look
+          path: out
