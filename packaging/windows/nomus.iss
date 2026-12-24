@@ -33,7 +33,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 LicenseFile=..\..\LICENSE
 SetupIconFile=..\..\assets\brand\icons\nomus.ico
-UninstallDisplayIcon={app}\nomus.exe
+UninstallDisplayIcon={app}\nomus.ico
 UninstallDisplayName=Nomus
 OutputDir=..\..\dist
 OutputBaseFilename=nomus-{#AppVersion}-windows-x86_64-setup
@@ -53,18 +53,21 @@ Name: "associate"; Description: "Open .nomus projects with Nomus"; GroupDescript
 
 [Files]
 Source: "..\..\target\release\nomus.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\brand\icons\nomus.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 
+; The shortcuts and .nomus files use the .ico file, not nomus.exe: Windows caches icons per
+; path, and releases up to 0.4.0 left a blank one cached for nomus.exe.
 [Icons]
-Name: "{autoprograms}\Nomus"; Filename: "{app}\nomus.exe"
-Name: "{autodesktop}\Nomus"; Filename: "{app}\nomus.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Nomus"; Filename: "{app}\nomus.exe"; IconFilename: "{app}\nomus.ico"
+Name: "{autodesktop}\Nomus"; Filename: "{app}\nomus.exe"; IconFilename: "{app}\nomus.ico"; Tasks: desktopicon
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.nomus"; ValueType: string; ValueName: ""; ValueData: "Nomus.Project"; Flags: uninsdeletevalue; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Nomus.Project"; ValueType: string; ValueName: ""; ValueData: "Nomus project"; Flags: uninsdeletekey; Tasks: associate
-Root: HKA; Subkey: "Software\Classes\Nomus.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\nomus.exe,0"; Tasks: associate
+Root: HKA; Subkey: "Software\Classes\Nomus.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\nomus.ico"; Tasks: associate
 Root: HKA; Subkey: "Software\Classes\Nomus.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\nomus.exe"" ""%1"""; Tasks: associate
 
 [Run]

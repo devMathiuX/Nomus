@@ -55,6 +55,9 @@ mod command_palette;
 #[path = "shell_keys.rs"]
 mod keys;
 
+#[path = "shell_window.rs"]
+mod window;
+
 pub use browser::SampleBackend;
 pub use export::{ExportFormat, ExportSettings};
 pub use plugins::{ExportPlugins, ParamListing, PluginBackend, PluginListing};
@@ -341,6 +344,8 @@ pub struct Shell {
     automation: automation::AutomationState,
     keymap: keys::Keymap,
     keys: keys::KeysState,
+    /// The window has no system title bar: the top bar moves, resizes and closes it.
+    own_frame: bool,
 }
 
 /// `seconds` as `m:ss.cc` (minutes, seconds, hundredths).
@@ -408,6 +413,7 @@ impl Shell {
             automation: automation::AutomationState::default(),
             keymap: keys::Keymap::default(),
             keys: keys::KeysState::default(),
+            own_frame: false,
         }
     }
 
@@ -634,7 +640,13 @@ impl Shell {
                     .stroke(Stroke::new(1.0, self.palette.line_subtle))
                     .inner_margin(vec2(10.0, 7.0)),
             )
-            .show(ui, |ui| self.top_bar(ui, now, beat));
+            .show(ui, |ui| {
+                if self.own_frame {
+                    self.title_bar(ui, |s, ui| s.top_bar(ui, now, beat));
+                } else {
+                    self.top_bar(ui, now, beat);
+                }
+            });
 
         if self.browser_open {
             egui::Panel::left("browser")
@@ -689,6 +701,9 @@ impl Shell {
         self.command_palette(ui);
         self.settings_window(ui);
         self.shortcuts_window(ui);
+        if self.own_frame {
+            window::resize_borders(ui.ctx());
+        }
 
         self.sync_engine();
         self.open_pending_effect();
@@ -799,8 +814,11 @@ impl Shell {
             ui.label(RichText::new("BPM").size(10.0).color(p.text_muted));
             self.bpm_edit(&drag, bpm);
             self.time_signature(ui);
-            ui.add_space(4.0);
-            self.position_display(ui, beat);
+            // In a narrow window the clock gives way to the settings button.
+            if ui.available_width() >= 190.0 {
+                ui.add_space(4.0);
+                self.position_display(ui, beat);
+            }
 
             // 3. System.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -816,7 +834,12 @@ impl Shell {
                 } else {
                     tr("No audio output device found")
                 };
-                widgets::peak_meter(ui, &p, self.meter, vec2(72.0, 10.0)).on_hover_text(tip);
+                if ui.available_width() >= 72.0 {
+                    widgets::peak_meter(ui, &p, self.meter, vec2(72.0, 10.0)).on_hover_text(tip);
+                }
+                if self.own_frame {
+                    self.window_title(ui);
+                }
             });
         });
     }

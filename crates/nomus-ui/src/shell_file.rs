@@ -98,7 +98,8 @@ impl Shell {
         self.files.notice = Some((message.into(), error, f64::NAN));
     }
 
-    pub(super) fn update_title(&mut self, ui: &Ui) {
+    /// The project's name, with a dot in front while it has unsaved changes.
+    pub(super) fn project_title(&self) -> String {
         let name = self
             .files
             .path
@@ -108,11 +109,11 @@ impl Shell {
                 || self.project.name.clone(),
                 |s| s.to_string_lossy().into_owned(),
             );
-        let title = format!(
-            "{}{} — Nomus",
-            if self.is_dirty() { "• " } else { "" },
-            name
-        );
+        format!("{}{name}", if self.is_dirty() { "• " } else { "" })
+    }
+
+    pub(super) fn update_title(&mut self, ui: &Ui) {
+        let title = format!("{} — Nomus", self.project_title());
         if title != self.files.title {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
