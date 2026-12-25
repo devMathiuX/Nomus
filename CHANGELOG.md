@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Closing Nomus with unsaved changes asks whether to save them, however it is closed. A
+  take being recorded and changes made inside a plugin's own window count too.
+
+### Changed
+
+- The question about unsaved changes when starting or opening another project is now drawn
+  by Nomus, in the interface language.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

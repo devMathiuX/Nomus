@@ -86,6 +86,7 @@ impl Shell {
     pub fn mark_saved(&mut self, path: PathBuf) {
         self.files.path = Some(path);
         self.files.saved_revision = self.history.revision();
+        self.remember_plugin_states();
     }
 
     /// Offers to restore `project`, recovered from an autosave after a crash.
@@ -98,18 +99,22 @@ impl Shell {
         self.files.notice = Some((message.into(), error, f64::NAN));
     }
 
-    /// The project's name, with a dot in front while it has unsaved changes.
-    pub(super) fn project_title(&self) -> String {
-        let name = self
-            .files
+    /// The project's name: its file's, once it has one.
+    pub(super) fn project_name(&self) -> String {
+        self.files
             .path
             .as_deref()
             .and_then(Path::file_stem)
             .map_or_else(
                 || self.project.name.clone(),
                 |s| s.to_string_lossy().into_owned(),
-            );
-        format!("{}{name}", if self.is_dirty() { "• " } else { "" })
+            )
+    }
+
+    /// The project's name, with a dot in front while it has unsaved changes.
+    pub(super) fn project_title(&self) -> String {
+        let dot = if self.is_dirty() { "• " } else { "" };
+        format!("{dot}{}", self.project_name())
     }
 
     pub(super) fn update_title(&mut self, ui: &Ui) {

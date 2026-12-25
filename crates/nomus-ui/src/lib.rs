@@ -14,6 +14,6 @@ pub mod widgets;
 
 pub use nomus_engine::{EngineHandle, PluginVoice, SampleData};
 pub use shell::{
-    ExportFormat, ExportPlugins, ExportSettings, FileRequest, ParamListing, PluginBackend,
-    PluginListing, RecordRequest, SampleBackend, Shell, Tab,
+    ExportFormat, ExportPlugins, ExportSettings, FileRequest, Leave, ParamListing, PluginBackend,
+    PluginListing, RecordRequest, SampleBackend, Shell, Tab, UnsavedAnswer,
 };
