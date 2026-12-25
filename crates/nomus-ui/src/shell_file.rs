@@ -22,6 +22,8 @@ pub enum FileRequest {
     New,
     /// Pick a project file and open it.
     Open,
+    /// Replace the project with the recovered one ([`Shell::restore_recovered`]).
+    Restore,
     /// Save to the current path, or ask for one.
     Save,
     /// Ask for a path and save there.
@@ -41,12 +43,27 @@ pub enum FileRequest {
     ChooseSampleFolder,
 }
 
+/// A recording cut short by a crash, offered back at the next start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LostTake {
+    /// The audio file.
+    pub path: PathBuf,
+    /// Its length.
+    pub seconds: f64,
+    /// Song step where it started.
+    pub start: u32,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct FileState {
     path: Option<PathBuf>,
     saved_revision: u64,
     pub(super) request: Option<FileRequest>,
     recovery: Option<Project>,
+    recovery_discarded: bool,
+    /// A take that was being recorded when Nomus crashed.
+    lost_take: Option<LostTake>,
+    lost_take_answered: bool,
     notice: Option<(String, bool, f64)>,
     title: String,
 }
@@ -86,6 +103,7 @@ impl Shell {
     pub fn mark_saved(&mut self, path: PathBuf) {
         self.files.path = Some(path);
         self.files.saved_revision = self.history.revision();
+        self.remember_plugin_states();
     }
 
     /// Offers to restore `project`, recovered from an autosave after a crash.
@@ -93,23 +111,53 @@ impl Shell {
         self.files.recovery = Some(project);
     }
 
+    /// Opens the recovered project, as unsaved work. Returns whether there was one.
+    pub fn restore_recovered(&mut self) -> bool {
+        let Some(project) = self.files.recovery.take() else {
+            return false;
+        };
+        self.replace_project(project, None);
+        // Restored work is unsaved until the user saves it.
+        self.files.saved_revision = u64::MAX;
+        true
+    }
+
+    /// Whether the user discarded the recovered project since the last call.
+    pub fn take_recovery_discarded(&mut self) -> bool {
+        std::mem::take(&mut self.files.recovery_discarded)
+    }
+
+    /// Offers to place a take that was being recorded when Nomus crashed.
+    pub fn offer_lost_take(&mut self, take: LostTake) {
+        self.files.lost_take = Some(take);
+    }
+
+    /// Whether the user answered [`Shell::offer_lost_take`] since the last call.
+    pub fn take_lost_take_answer(&mut self) -> bool {
+        std::mem::take(&mut self.files.lost_take_answered)
+    }
+
     /// Shows a short status message (`error` styles it as a failure).
     pub fn notify(&mut self, message: impl Into<String>, error: bool) {
         self.files.notice = Some((message.into(), error, f64::NAN));
     }
 
-    /// The project's name, with a dot in front while it has unsaved changes.
-    pub(super) fn project_title(&self) -> String {
-        let name = self
-            .files
+    /// The project's name: its file's, once it has one.
+    pub(super) fn project_name(&self) -> String {
+        self.files
             .path
             .as_deref()
             .and_then(Path::file_stem)
             .map_or_else(
                 || self.project.name.clone(),
                 |s| s.to_string_lossy().into_owned(),
-            );
-        format!("{}{name}", if self.is_dirty() { "• " } else { "" })
+            )
+    }
+
+    /// The project's name, with a dot in front while it has unsaved changes.
+    pub(super) fn project_title(&self) -> String {
+        let dot = if self.is_dirty() { "• " } else { "" };
+        format!("{dot}{}", self.project_name())
     }
 
     pub(super) fn update_title(&mut self, ui: &Ui) {
@@ -241,10 +289,14 @@ impl Shell {
                     .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
             }
         }
-        if self.files.recovery.is_none() && self.files.notice.is_none() {
+        if self.files.recovery.is_none()
+            && self.files.notice.is_none()
+            && self.files.lost_take.is_none()
+        {
             return;
         }
         let mut restore = None;
+        let mut place_take = None;
         egui::Area::new(egui::Id::unique("nomus-banners"))
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
             .show(ui.ctx(), |ui| {
@@ -268,6 +320,24 @@ impl Shell {
                                 }
                             });
                         }
+                        // After the project question: restoring replaces the Playlist.
+                        if let Some(take) = &self.files.lost_take
+                            && self.files.recovery.is_none()
+                        {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(crate::i18n::tr("Nomus closed while recording, but the take was saved. Add it to this project?"))
+                                        .color(p.text_primary),
+                                )
+                                .on_hover_text(take.path.display().to_string());
+                                if ui.button(RichText::new(crate::i18n::tr("Add take")).color(p.accent_pulse)).clicked() {
+                                    place_take = Some(true);
+                                }
+                                if ui.button(crate::i18n::tr("Not now")).clicked() {
+                                    place_take = Some(false);
+                                }
+                            });
+                        }
                         if let Some((msg, error, _)) = &self.files.notice {
                             let color = if *error { p.state_clip } else { p.text_primary };
                             ui.label(RichText::new(msg).color(color));
@@ -275,15 +345,21 @@ impl Shell {
                     });
             });
         match restore {
-            Some(true) => {
-                if let Some(project) = self.files.recovery.take() {
-                    self.replace_project(project, None);
-                    // Restored work is unsaved until the user saves it.
-                    self.files.saved_revision = u64::MAX;
-                }
+            Some(true) => self.files.request = Some(FileRequest::Restore),
+            Some(false) => {
+                self.files.recovery = None;
+                self.files.recovery_discarded = true;
             }
-            Some(false) => self.files.recovery = None,
             None => {}
+        }
+        if let Some(add) = place_take
+            && let Some(take) = self.files.lost_take.take()
+        {
+            self.files.lost_take_answered = true;
+            if add {
+                self.place_take(&take.path, take.seconds, take.start);
+                self.tab = super::Tab::Playlist;
+            }
         }
     }
 }
@@ -327,5 +403,19 @@ mod tests {
 
         shell.import_midi("junk", b"not midi");
         assert_eq!(shell.project.patterns.len(), 2, "nothing added on errors");
+    }
+
+    #[test]
+    fn a_lost_take_is_placed_where_it_was_recorded() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, Project::with_default_kit(), None);
+        assert!(!shell.restore_recovered(), "nothing to restore");
+        shell.offer_recovery(Project::with_default_kit());
+        assert!(shell.restore_recovered());
+        assert!(shell.is_dirty(), "restored work is unsaved");
+
+        shell.place_take(Path::new("/tmp/Take 1.wav"), 2.0, 32);
+        let clip = &shell.project.playlist.clips[0];
+        assert_eq!((clip.start, clip.length), (32, 16));
     }
 }

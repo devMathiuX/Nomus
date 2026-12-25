@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Closing Nomus with unsaved changes asks whether to save them, however it is closed. A
+  take being recorded and changes made inside a plugin's own window count too.
+
+- If Nomus crashes while recording, the take is kept (up to its last second) and offered
+  back at the next start.
+
+### Changed
+
+- Changing the tempo no longer cuts the end of recordings and other audio clips: they keep
+  their length in seconds. A beat cut up and rearranged stays on the grid.
+- The question about unsaved changes when starting or opening another project is now drawn
+  by Nomus, in the interface language.
+
+### Fixed
+
+- Exporting a song without a loop region always writes the whole song. It used to start at
+  the song position marker.
+- Work recovered after a crash is also offered when Nomus is started by opening a project
+  file, and stays available until it is restored or discarded.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

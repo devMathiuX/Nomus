@@ -135,6 +135,9 @@ pub(super) struct PluginState {
     pub(super) param_names: HashMap<(PluginOwner, u32), String>,
     /// Parameter picked in each plugin window.
     param_pick: HashMap<PluginOwner, usize>,
+    /// State of each running instance (by tag) when it started or was last saved, to
+    /// notice changes made in its own editor, which are not edits in the history.
+    saved_states: HashMap<u64, Option<Vec<u8>>>,
     /// Whether the browser shows plugins instead of samples.
     pub(super) showing: bool,
 }
@@ -331,6 +334,58 @@ impl Shell {
         }
     }
 
+    /// Tags of every running instance.
+    fn plugin_tags(&self) -> Vec<u64> {
+        let channels = self.plugins.installed.values().map(|(_, tag)| *tag);
+        let effects = self.plugins.fx_installed.values().map(|i| i.tag);
+        channels.chain(effects).collect()
+    }
+
+    /// Takes the current state of every running instance as the saved one.
+    pub(super) fn remember_plugin_states(&mut self) {
+        self.plugins.saved_states.clear();
+        self.remember_new_plugin_states();
+    }
+
+    /// Notes the state of the instances that have just started.
+    fn remember_new_plugin_states(&mut self) {
+        let tags = self.plugin_tags();
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return;
+        };
+        let saved = &mut self.plugins.saved_states;
+        saved.retain(|tag, _| tags.contains(tag));
+        for tag in tags {
+            saved.entry(tag).or_insert_with(|| backend.save_state(tag));
+        }
+    }
+
+    /// Whether a running instance's state differs from the saved one.
+    pub(super) fn plugins_changed(&mut self) -> bool {
+        let tags = self.plugin_tags();
+        let Some(backend) = self.plugins.backend.as_mut() else {
+            return false;
+        };
+        let saved = &self.plugins.saved_states;
+        tags.into_iter().any(|tag| {
+            saved
+                .get(&tag)
+                .is_some_and(|state| *state != backend.save_state(tag))
+        })
+    }
+
+    /// Closes the editor window of every plugin.
+    pub(super) fn close_plugin_editors(&mut self) {
+        let tags = self.plugin_tags();
+        if let Some(backend) = self.plugins.backend.as_mut() {
+            for tag in tags {
+                if backend.editor_open(tag) {
+                    backend.close_editor(tag);
+                }
+            }
+        }
+    }
+
     /// Enables plugin hosting.
     pub fn set_plugin_backend(&mut self, mut backend: Box<dyn PluginBackend>) {
         self.plugins.listing = backend.remembered();
@@ -404,6 +459,7 @@ impl Shell {
             self.notify(e, true);
         }
         self.sync_effect_plugins(sample_rate);
+        self.remember_new_plugin_states();
     }
 
     /// Stops every plugin instance (before another project replaces this one). Those the

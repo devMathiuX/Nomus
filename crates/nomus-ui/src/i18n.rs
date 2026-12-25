@@ -302,6 +302,13 @@ fn spanish(english: &str) -> Option<&'static str> {
         }
         "Restore" => "Recuperar",
         "Discard" => "Descartar",
+        // Leaving with unsaved changes.
+        "Save the changes?" => "¿Guardar los cambios?",
+        "If you don't save them, the changes are lost." => {
+            "Si no los guardas, los cambios se pierden."
+        }
+        "Don't save" => "No guardar",
+        "Cancel" => "Cancelar",
         // Browser.
         "Remove" => "Quitar",
         "Add folder…" => "Añadir carpeta…",
@@ -324,6 +331,11 @@ fn spanish(english: &str) -> Option<&'static str> {
         // Instruments and mixer.
         "Sampler (selected file)" => "Sampler (archivo elegido)",
         "Select a sample in the browser first" => "Elige primero un sample en el navegador",
+        "Nomus closed while recording, but the take was saved. Add it to this project?" => {
+            "Nomus se cerró mientras grababa, pero la toma se guardó. ¿Agregarla a este proyecto?"
+        }
+        "Add take" => "Agregar toma",
+        "Not now" => "Ahora no",
         "File missing or unreadable" => "Archivo inexistente o ilegible",
         "Use file selected in browser" => "Usar el archivo elegido en el navegador",
         "Mute" => "Silenciar",

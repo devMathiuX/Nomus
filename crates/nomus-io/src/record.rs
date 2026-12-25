@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, RingBuffer};
@@ -16,6 +16,10 @@ use thiserror::Error;
 
 /// Seconds of audio the ring buffer holds before the callback starts dropping samples.
 const BUFFER_SECONDS: usize = 2;
+
+/// How often the WAV header is brought up to date while recording. If Nomus dies during a
+/// take, the file still opens and holds everything up to the last update.
+const HEADER_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Errors while recording.
 #[derive(Debug, Error)]
@@ -90,7 +94,13 @@ impl Writer {
             .name("nomus-record".into())
             .spawn(move || -> Result<u64, RecordError> {
                 let mut samples = 0u64;
+                let mut header_at = Instant::now();
                 loop {
+                    // Whole frames only, or the header would not match the data.
+                    if samples.is_multiple_of(2) && header_at.elapsed() >= HEADER_INTERVAL {
+                        wav.flush().map_err(|e| err(&e))?;
+                        header_at = Instant::now();
+                    }
                     let finishing = stop_w.load(Ordering::Acquire);
                     let n = input.slots();
                     if n > 0 {
@@ -308,6 +318,22 @@ mod tests {
         let mut r = hound::WavReader::open(&path).unwrap();
         let got: Vec<f32> = r.samples::<f32>().map(Result::unwrap).collect();
         assert_eq!(got, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn an_unfinished_take_can_be_opened() {
+        let path = std::env::temp_dir().join(format!("nomus-cut-{}.wav", std::process::id()));
+        let (mut tx, rx) = RingBuffer::new(4096);
+        let writer = Writer::spawn(rx, &path, 44_100, 0).unwrap();
+        for _ in 0..2000 {
+            tx.push(0.5).unwrap();
+        }
+        // The writer is still running, as when Nomus dies while recording.
+        std::thread::sleep(HEADER_INTERVAL + Duration::from_millis(500));
+        let take = crate::load_sample(&path, 44_100).unwrap();
+        assert_eq!(take.left.len(), 1000);
+        writer.finish().unwrap();
         std::fs::remove_file(&path).ok();
     }
 }

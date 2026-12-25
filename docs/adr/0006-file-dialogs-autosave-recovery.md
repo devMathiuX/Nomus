@@ -19,7 +19,14 @@ v0.1 needs new/open/save/save-as, autosave and crash recovery on three platforms
   edits.
 - **Crash detection**: `session.lock` is created at startup and removed, together with the
   autosave, on clean exit. A lock found at startup means the previous session crashed; the
-  autosave is offered back in a banner (Restore / Discard).
+  autosave is offered back in a banner (Restore / Discard). It is first copied to
+  `recovered.nomus`, which stays until the user answers.
+- **Takes**: the WAV header is updated every second while recording, and `take.txt` names
+  the running take, so a crash loses at most the last second and the take is offered back.
+- **Unsaved changes**: the question before closing, New, Open or restarting is drawn by
+  `nomus-ui` (`ask_unsaved`), not by `rfd`, whose message boxes need extra tools on Linux
+  and do not follow the interface language. When the system ends Nomus without letting it
+  ask, the lock and a fresh autosave stay, so the next start offers the work back.
 - Projects use the `.nomus` extension (RON content, ADR 0004).
 
 ## Consequences

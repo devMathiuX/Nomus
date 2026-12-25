@@ -6,6 +6,8 @@
 // builds keep the console for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+mod mac_quit;
 mod plugins;
 mod session;
 mod update;
@@ -19,7 +21,8 @@ use anyhow::Result;
 use nomus_core::{Command, Project};
 use nomus_io::{AudioOutput, MidiInputs, Recording};
 use nomus_ui::{
-    ExportFormat, ExportSettings, FileRequest, RecordRequest, SampleBackend, SampleData, Shell,
+    ExportFormat, ExportSettings, FileRequest, Leave, LostTake, RecordRequest, SampleBackend,
+    SampleData, Shell, UnsavedAnswer,
 };
 use session::{AUTOSAVE_SECONDS, Session};
 use updater::Updater;
@@ -40,6 +43,8 @@ struct NomusApp {
     updater: Updater,
     /// Start the updated version once this one has exited.
     relaunch_on_exit: bool,
+    /// Nothing is left to ask: the window may close.
+    closing: bool,
 }
 
 impl NomusApp {
@@ -47,20 +52,61 @@ impl NomusApp {
         rfd::FileDialog::new().add_filter("Nomus project", &[nomus_project::EXTENSION])
     }
 
-    /// Asks whether to save unsaved changes. Returns `false` if the user cancelled.
-    fn confirm_discard(&mut self) -> bool {
-        if !self.shell.is_dirty() {
-            return true;
+    /// Leaves the open project, asking first when it has unsaved changes.
+    fn leave(&mut self, ctx: &egui::Context, leave: Leave) {
+        if self.shell.has_unsaved_changes() {
+            self.shell.ask_unsaved(leave);
+        } else {
+            self.leave_now(ctx, leave);
         }
-        let answer = rfd::MessageDialog::new()
-            .set_title("Nomus")
-            .set_description("Save changes to the current project first?")
-            .set_buttons(rfd::MessageButtons::YesNoCancel)
-            .show();
-        match answer {
-            rfd::MessageDialogResult::Yes => self.save(false),
-            rfd::MessageDialogResult::No => true,
-            _ => false,
+    }
+
+    /// The user answered the question about unsaved changes.
+    fn leave_answered(&mut self, ctx: &egui::Context, leave: Leave, answer: UnsavedAnswer) {
+        // Ends a take still being recorded, so that saving includes it (and that its file
+        // is complete either way).
+        self.shell.stop_recording();
+        if let Some(req) = self.shell.take_record_request() {
+            self.handle_record_request(req);
+        }
+        if answer == UnsavedAnswer::Discard || self.save(false) {
+            self.leave_now(ctx, leave);
+        }
+    }
+
+    fn leave_now(&mut self, ctx: &egui::Context, leave: Leave) {
+        match leave {
+            Leave::New => {
+                let mut p = Project::with_default_kit();
+                p.name = "Untitled".to_owned();
+                self.shell.replace_project(p, None);
+            }
+            Leave::Open => self.open(),
+            Leave::Restore => {
+                if self.shell.restore_recovered() {
+                    self.session.recovery_answered(Some(&self.shell.project));
+                }
+            }
+            Leave::Close | Leave::Restart => {
+                self.relaunch_on_exit = leave == Leave::Restart;
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Asks for a project file and opens it.
+    fn open(&mut self) {
+        let Some(path) = Self::project_dialog().pick_file() else {
+            return;
+        };
+        match nomus_project::load(&path) {
+            Ok(project) => {
+                self.shell
+                    .notify(format!("Opened {}", path.display()), false);
+                self.shell.replace_project(project, Some(path));
+            }
+            Err(e) => self.shell.notify(format!("Could not open: {e}"), true),
         }
     }
 
@@ -93,31 +139,11 @@ impl NomusApp {
         }
     }
 
-    fn handle_file_request(&mut self, req: FileRequest) {
+    fn handle_file_request(&mut self, ctx: &egui::Context, req: FileRequest) {
         match req {
-            FileRequest::New => {
-                if self.confirm_discard() {
-                    let mut p = Project::with_default_kit();
-                    p.name = "Untitled".to_owned();
-                    self.shell.replace_project(p, None);
-                }
-            }
-            FileRequest::Open => {
-                if !self.confirm_discard() {
-                    return;
-                }
-                let Some(path) = Self::project_dialog().pick_file() else {
-                    return;
-                };
-                match nomus_project::load(&path) {
-                    Ok(project) => {
-                        self.shell
-                            .notify(format!("Opened {}", path.display()), false);
-                        self.shell.replace_project(project, Some(path));
-                    }
-                    Err(e) => self.shell.notify(format!("Could not open: {e}"), true),
-                }
-            }
+            FileRequest::New => self.leave(ctx, Leave::New),
+            FileRequest::Open => self.leave(ctx, Leave::Open),
+            FileRequest::Restore => self.leave(ctx, Leave::Restore),
             FileRequest::Save => {
                 self.save(false);
             }
@@ -211,6 +237,9 @@ impl NomusApp {
                 match started {
                     Ok(rec) => {
                         self.recording = Some(rec);
+                        if let Some(start) = self.shell.take_start() {
+                            self.session.take_started(&path, start);
+                        }
                         // Start the transport now that the input is open, so the take
                         // lines up with the song.
                         self.shell.audio_take_started();
@@ -226,7 +255,9 @@ impl NomusApp {
                     self.shell.cancel_audio_take();
                     return;
                 };
-                match rec.finish() {
+                let finished = rec.finish();
+                self.session.take_ended();
+                match finished {
                     // Stopped during the count-in (or right away): nothing was recorded,
                     // so no clip that would point at an empty file.
                     Ok(take) if take.seconds() < 0.05 => {
@@ -360,13 +391,31 @@ fn with_extension(path: PathBuf) -> PathBuf {
 }
 
 impl eframe::App for NomusApp {
+    /// Runs even while the window is minimized, when it can still be closed (from the
+    /// taskbar, for example).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Every way of closing the window ends up here: its button, ours, Alt+F4, …
+        if !self.closing
+            && ctx.input(|i| i.viewport().close_requested())
+            && self.shell.has_unsaved_changes()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.shell.ask_unsaved(Leave::Close);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if let Some(audio) = &self.audio {
             self.shell.set_dsp_load(audio.load());
         }
         self.shell.ui(ui);
         if let Some(req) = self.shell.take_file_request() {
-            self.handle_file_request(req);
+            self.handle_file_request(ui.ctx(), req);
+        }
+        if let Some((leave, answer)) = self.shell.take_unsaved_answer() {
+            self.leave_answered(ui.ctx(), leave, answer);
         }
         if let Some(req) = self.shell.take_record_request() {
             self.handle_record_request(req);
@@ -374,12 +423,17 @@ impl eframe::App for NomusApp {
         if let Some(rec) = &self.recording {
             self.shell.set_input_level(rec.take_peak());
         }
+        if self.shell.take_recovery_discarded() {
+            self.session.recovery_answered(None);
+        }
+        if self.shell.take_lost_take_answer() {
+            self.session.take_ended();
+        }
         if self.shell.take_update_check_request() {
             self.updater.check(ui.ctx(), true);
         }
-        if self.updater.ui(ui.ctx()) == updater::Action::Restart && self.confirm_discard() {
-            self.relaunch_on_exit = true;
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        if self.updater.ui(ui.ctx()) == updater::Action::Restart {
+            self.leave(ui.ctx(), Leave::Restart);
         }
         if self.shell.take_input_refresh() {
             self.shell.set_input_devices(Recording::input_names());
@@ -397,7 +451,14 @@ impl eframe::App for NomusApp {
     }
 
     fn on_exit(&mut self) {
-        self.session.close();
+        if !self.closing && self.shell.has_unsaved_changes() {
+            // The system ended Nomus without letting it ask (logging out of macOS, for
+            // example). Keep the work: the next start offers it back.
+            self.shell.capture_plugin_states();
+            self.session.autosave(&self.shell.project);
+        } else {
+            self.session.close();
+        }
         if self.relaunch_on_exit {
             self.updater.relaunch();
         }
@@ -471,6 +532,21 @@ fn sample_places(recordings: Option<PathBuf>) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// Offers the take that a crashed session was recording, if it can be opened.
+fn offer_lost_take(shell: &mut Shell, session: &Session, sample_rate: u32) {
+    let Some((path, start)) = session.lost_take() else {
+        return;
+    };
+    match nomus_io::load_sample(&path, sample_rate) {
+        Ok(take) if take.seconds() >= 0.05 => shell.offer_lost_take(LostTake {
+            seconds: f64::from(take.seconds()),
+            path,
+            start,
+        }),
+        _ => session.take_ended(),
+    }
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -510,6 +586,8 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             #[cfg(windows)]
             window_icon::set(cc);
+            #[cfg(target_os = "macos")]
+            mac_quit::close_window_on_quit(cc);
             let (audio, mut engine) = match AudioOutput::start() {
                 Ok((audio, handle)) => (Some(audio), Some(handle)),
                 Err(e) => {
@@ -535,8 +613,8 @@ fn main() -> Result<()> {
             shell.set_plugin_backend(Box::new(plugins::ClapBackend::new(
                 session.plugin_list_path(),
             )));
-            // A project given on the command line (double-click on a .nomus file) wins
-            // over crash recovery.
+            // A project given on the command line (double-click on a .nomus file) opens
+            // first; work recovered from a crash is offered either way.
             let opened = std::env::args_os()
                 .nth(1)
                 .map(PathBuf::from)
@@ -546,11 +624,15 @@ fn main() -> Result<()> {
                     Ok(project) => shell.replace_project(project, Some(path)),
                     Err(e) => shell.notify(format!("Could not open: {e}"), true),
                 }
-            } else if let Some(project) = recovered {
-                shell.offer_recovery(project);
-            } else if let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty()) {
+            } else if recovered.is_none()
+                && let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty())
+            {
                 shell.notify(format!("MIDI input: {}", m.port_names().join(", ")), false);
             }
+            if let Some(project) = recovered {
+                shell.offer_recovery(project);
+            }
+            offer_lost_take(&mut shell, &session, sample_rate);
             let mut updater = Updater::new(session.data_dir().map(Path::to_path_buf));
             updater.check_on_startup(&cc.egui_ctx);
             Ok(Box::new(NomusApp {
@@ -564,6 +646,7 @@ fn main() -> Result<()> {
                 last_autosave: 0.0,
                 updater,
                 relaunch_on_exit: false,
+                closing: false,
             }))
         }),
     )

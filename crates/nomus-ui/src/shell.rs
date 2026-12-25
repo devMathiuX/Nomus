@@ -6,7 +6,8 @@ use egui::{Align2, CornerRadius, FontId, Key, Modifiers, RichText, Stroke, Ui, v
 use nomus_core::{Command, History, PatternId, Project};
 use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, FxSync, MIXER_TRACKS};
 
-pub use file::FileRequest;
+pub use file::{FileRequest, LostTake};
+pub use unsaved::{Leave, UnsavedAnswer};
 
 use crate::i18n::{self, tr};
 use crate::logo;
@@ -54,6 +55,9 @@ mod command_palette;
 
 #[path = "shell_keys.rs"]
 mod keys;
+
+#[path = "shell_unsaved.rs"]
+mod unsaved;
 
 #[path = "shell_window.rs"]
 mod window;
@@ -315,7 +319,7 @@ pub struct Shell {
     /// Transport plays the Playlist (song) instead of the current pattern.
     song_mode: bool,
     /// Tempo when the current BPM drag started (the whole drag is one undo step).
-    bpm_drag_start: Option<f32>,
+    bpm_drag_start: Option<(f32, Vec<nomus_core::Clip>)>,
     transport: Transport,
     engine: Option<EngineHandle>,
     /// The project changed in a way the current render plan does not reflect.
@@ -344,6 +348,7 @@ pub struct Shell {
     automation: automation::AutomationState,
     keymap: keys::Keymap,
     keys: keys::KeysState,
+    unsaved: unsaved::UnsavedState,
     /// The window has no system title bar: the top bar moves, resizes and closes it.
     own_frame: bool,
 }
@@ -413,6 +418,7 @@ impl Shell {
             automation: automation::AutomationState::default(),
             keymap: keys::Keymap::default(),
             keys: keys::KeysState::default(),
+            unsaved: unsaved::UnsavedState::default(),
             own_frame: false,
         }
     }
@@ -626,9 +632,12 @@ impl Shell {
         let now = ui.input(|i| i.time);
         self.frame_time = now;
         self.poll_engine(now);
-        self.handle_palette_shortcut(ui);
-        if !self.palette_state_open() {
-            self.handle_shortcuts(ui);
+        self.unsaved_escape(ui);
+        if !self.asking_unsaved() {
+            self.handle_palette_shortcut(ui);
+            if !self.palette_state_open() {
+                self.handle_shortcuts(ui);
+            }
         }
         self.update_title(ui);
         let beat = self.beat_position(now);
@@ -701,6 +710,7 @@ impl Shell {
         self.command_palette(ui);
         self.settings_window(ui);
         self.shortcuts_window(ui);
+        self.unsaved_question(ui);
         if self.own_frame {
             window::resize_borders(ui.ctx());
         }
@@ -883,22 +893,20 @@ impl Shell {
     /// Live tempo preview while dragging; one undoable edit per gesture or typed value.
     fn bpm_edit(&mut self, drag: &egui::Response, bpm: f32) {
         if drag.drag_started() {
-            self.bpm_drag_start = Some(self.project.bpm);
+            self.bpm_drag_start = Some((self.project.bpm, self.project.playlist.clips.clone()));
         }
         if drag.changed() {
-            if self.bpm_drag_start.is_some() {
-                let _ = Command::SetBpm(bpm).apply(&mut self.project);
-                self.plan_dirty = true;
-            } else {
-                self.edit(Command::SetBpm(bpm));
-            }
+            self.set_tempo(bpm);
         }
         if drag.drag_stopped()
-            && let Some(start) = self.bpm_drag_start.take()
+            && let Some((bpm, clips)) = self.bpm_drag_start.take()
         {
-            let end = self.project.bpm;
-            let _ = Command::SetBpm(start).apply(&mut self.project);
-            self.edit(Command::SetBpm(end));
+            let end = Command::SetTempo {
+                bpm: self.project.bpm,
+                clips: self.project.playlist.clips.clone(),
+            };
+            let _ = Command::SetTempo { bpm, clips }.apply(&mut self.project);
+            self.edit(end);
         }
     }
 

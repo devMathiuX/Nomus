@@ -536,3 +536,49 @@ fn moving_an_effect_keeps_its_settings_and_automation() {
     t.effects[0] = None;
     assert_eq!(t.sanitized().slots[0], SlotSettings::default());
 }
+
+/// Audio clips as (start, length, offset) in ticks, retimed from 120 BPM to `bpm`.
+fn retimed(clips: &[(u64, u64, u64)], bpm: f32) -> Vec<(u64, u64, u64)> {
+    let clips: Vec<Clip> = clips
+        .iter()
+        .map(|&(start, length, offset)| {
+            let mut c = Clip::new(
+                0,
+                0,
+                1,
+                ClipSource::Audio {
+                    path: "voice.wav".into(),
+                },
+            );
+            c.place(start, length, offset);
+            c
+        })
+        .collect();
+    nomus_core::retime_clips(&clips, 120.0, bpm)
+        .iter()
+        .map(|c| (c.start_tick(), c.length_ticks(), c.offset_ticks()))
+        .collect()
+}
+
+#[test]
+fn tempo_changes_do_not_cut_audio() {
+    // A clip keeps its start and its length in seconds.
+    assert_eq!(retimed(&[(384, 384, 96)], 150.0), [(384, 480, 120)]);
+    // The pieces of a cut take stay joined and play on without a jump.
+    assert_eq!(
+        retimed(&[(384, 100, 0), (484, 200, 100)], 150.0),
+        [(384, 125, 0), (509, 250, 125)]
+    );
+    // A rearranged beat stays on the grid, each piece starting on the same sound; only
+    // the last one, with nothing after it, changes length.
+    assert_eq!(
+        retimed(&[(0, 96, 192), (96, 96, 0)], 150.0),
+        [(0, 96, 240), (96, 120, 0)]
+    );
+    // Patterns do not change.
+    let pattern = Clip::new(0, 4, 16, ClipSource::Pattern(PatternId(1)));
+    assert_eq!(
+        nomus_core::retime_clips(std::slice::from_ref(&pattern), 120.0, 150.0),
+        [pattern]
+    );
+}

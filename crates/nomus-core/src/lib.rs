@@ -21,5 +21,5 @@ pub use model::{
     Note, NoteRow, Oscillator, PLAYLIST_TRACKS, Pattern, PatternId, Playlist, PlaylistTrack,
     PluginOwner, PluginState, Project, SlotSettings, Step, StepRow, SynthParams, TICKS_PER_STEP,
     TimeSignature, TrackSend, Waveform, normalize_clips, normalize_notes, normalize_points,
-    variation_label,
+    retime_clips, variation_label,
 };

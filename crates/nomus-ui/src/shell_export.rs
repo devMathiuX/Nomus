@@ -74,10 +74,14 @@ pub(super) struct ExportState {
 }
 
 impl Shell {
-    /// The plan to export (song or current pattern, by transport mode), with samples
-    /// resolved.
+    /// The plan to export, with samples resolved: the current pattern in pattern mode,
+    /// else the loop region or the whole song, wherever the song position marker is.
     pub fn export_plan(&mut self) -> RenderPlan {
-        self.current_plan()
+        if !self.song_mode {
+            return self.current_plan();
+        }
+        let samples = self.sample_lookup();
+        RenderPlan::compile_song(&self.project, &|path: &str| samples.get(path).cloned())
     }
 
     pub(super) fn open_export(&mut self) {

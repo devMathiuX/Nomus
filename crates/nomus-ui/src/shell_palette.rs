@@ -169,6 +169,10 @@ impl Shell {
         self.palette_state.open
     }
 
+    pub(super) fn close_palette(&mut self) {
+        self.palette_state.open = false;
+    }
+
     /// Opens or closes the palette on `Ctrl/Cmd+K`.
     pub(super) fn handle_palette_shortcut(&mut self, ui: &mut Ui) {
         if ui.input_mut(|i| i.consume_shortcut(&OPEN_PALETTE)) {
