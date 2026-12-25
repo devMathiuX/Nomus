@@ -41,12 +41,28 @@ pub enum FileRequest {
     ChooseSampleFolder,
 }
 
+/// A recording cut short by a crash, offered back at the next start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LostTake {
+    /// The audio file.
+    pub path: PathBuf,
+    /// Its length.
+    pub seconds: f64,
+    /// Song step where it started.
+    pub start: u32,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct FileState {
     path: Option<PathBuf>,
     saved_revision: u64,
     pub(super) request: Option<FileRequest>,
     recovery: Option<Project>,
+    /// The user restored (`true`) or discarded (`false`) the recovered project.
+    recovery_answer: Option<bool>,
+    /// A take that was being recorded when Nomus crashed.
+    lost_take: Option<LostTake>,
+    lost_take_answered: bool,
     notice: Option<(String, bool, f64)>,
     title: String,
 }
@@ -91,6 +107,22 @@ impl Shell {
     /// Offers to restore `project`, recovered from an autosave after a crash.
     pub fn offer_recovery(&mut self, project: Project) {
         self.files.recovery = Some(project);
+    }
+
+    /// Whether the user restored (`true`) or discarded (`false`) the recovered project
+    /// since the last call. Until then its file must be kept.
+    pub fn take_recovery_answer(&mut self) -> Option<bool> {
+        self.files.recovery_answer.take()
+    }
+
+    /// Offers to place a take that was being recorded when Nomus crashed.
+    pub fn offer_lost_take(&mut self, take: LostTake) {
+        self.files.lost_take = Some(take);
+    }
+
+    /// Whether the user answered [`Shell::offer_lost_take`] since the last call.
+    pub fn take_lost_take_answer(&mut self) -> bool {
+        std::mem::take(&mut self.files.lost_take_answered)
     }
 
     /// Shows a short status message (`error` styles it as a failure).
@@ -241,10 +273,14 @@ impl Shell {
                     .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
             }
         }
-        if self.files.recovery.is_none() && self.files.notice.is_none() {
+        if self.files.recovery.is_none()
+            && self.files.notice.is_none()
+            && self.files.lost_take.is_none()
+        {
             return;
         }
         let mut restore = None;
+        let mut place_take = None;
         egui::Area::new(egui::Id::unique("nomus-banners"))
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
             .show(ui.ctx(), |ui| {
@@ -268,6 +304,24 @@ impl Shell {
                                 }
                             });
                         }
+                        // After the project question: restoring replaces the Playlist.
+                        if let Some(take) = &self.files.lost_take
+                            && self.files.recovery.is_none()
+                        {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(crate::i18n::tr("Nomus closed while recording, but the take was saved. Add it to this project?"))
+                                        .color(p.text_primary),
+                                )
+                                .on_hover_text(take.path.display().to_string());
+                                if ui.button(RichText::new(crate::i18n::tr("Add take")).color(p.accent_pulse)).clicked() {
+                                    place_take = Some(true);
+                                }
+                                if ui.button(crate::i18n::tr("Not now")).clicked() {
+                                    place_take = Some(false);
+                                }
+                            });
+                        }
                         if let Some((msg, error, _)) = &self.files.notice {
                             let color = if *error { p.state_clip } else { p.text_primary };
                             ui.label(RichText::new(msg).color(color));
@@ -280,10 +334,23 @@ impl Shell {
                     self.replace_project(project, None);
                     // Restored work is unsaved until the user saves it.
                     self.files.saved_revision = u64::MAX;
+                    self.files.recovery_answer = Some(true);
                 }
             }
-            Some(false) => self.files.recovery = None,
+            Some(false) => {
+                self.files.recovery = None;
+                self.files.recovery_answer = Some(false);
+            }
             None => {}
+        }
+        if let Some(add) = place_take
+            && let Some(take) = self.files.lost_take.take()
+        {
+            self.files.lost_take_answered = true;
+            if add {
+                self.place_take(&take.path, take.seconds, take.start);
+                self.tab = super::Tab::Playlist;
+            }
         }
     }
 }

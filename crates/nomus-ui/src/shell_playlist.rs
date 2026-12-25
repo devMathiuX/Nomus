@@ -378,6 +378,30 @@ impl Shell {
         (from, to)
     }
 
+    /// Changes the tempo without cutting audio clips. A preview during a drag (always
+    /// computed from the clips at its start, so rounding does not add up), else one edit.
+    pub(super) fn set_tempo(&mut self, bpm: f32) {
+        let (from, clips) = self
+            .bpm_drag_start
+            .as_ref()
+            .map_or((self.project.bpm, &self.project.playlist.clips), |s| {
+                (s.0, &s.1)
+            });
+        let cmd = Command::SetTempo {
+            bpm,
+            clips: nomus_core::retime_clips(clips, from, bpm),
+        };
+        if self.bpm_drag_start.is_some() {
+            let _ = cmd.apply(&mut self.project);
+            self.plan_dirty = true;
+        } else {
+            self.edit(cmd);
+        }
+        // The selection holds copies of the clips: drop those that changed.
+        let clips = &self.project.playlist.clips;
+        self.playlist.selected.retain(|c| clips.contains(c));
+    }
+
     /// Song step the transport is at (the marker when stopped; `None` during a count-in).
     pub(super) fn song_step(&self, beat: f64) -> Option<f64> {
         if !(self.transport.playing && self.song_mode) {

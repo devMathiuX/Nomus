@@ -48,6 +48,14 @@ pub enum CoreError {
 pub enum Command {
     /// Set the tempo (clamped to [`MIN_BPM`]..=[`MAX_BPM`]).
     SetBpm(f32),
+    /// Sets the tempo together with the Playlist clips, which are usually the current ones
+    /// passed through [`retime_clips`](crate::retime_clips) so audio is not cut.
+    SetTempo {
+        /// Beats per minute.
+        bpm: f32,
+        /// All clips of the Playlist.
+        clips: Vec<Clip>,
+    },
     /// Set global swing (clamped to `0.0..=1.0`).
     SetSwing(f32),
     /// Set the time signature.
@@ -362,6 +370,14 @@ impl Command {
             Self::SetBpm(bpm) => {
                 let bpm = finite(bpm)?.clamp(MIN_BPM, MAX_BPM);
                 Self::SetBpm(std::mem::replace(&mut project.bpm, bpm))
+            }
+            Self::SetTempo { bpm, mut clips } => {
+                let bpm = finite(bpm)?.clamp(MIN_BPM, MAX_BPM);
+                normalize_clips(&mut clips);
+                Self::SetTempo {
+                    bpm: std::mem::replace(&mut project.bpm, bpm),
+                    clips: std::mem::replace(&mut project.playlist.clips, clips),
+                }
             }
             Self::SetSwing(s) => {
                 let s = finite(s)?.clamp(0.0, 1.0);

@@ -551,14 +551,24 @@ impl Shell {
         let Some(start) = self.record.audio_start.take() else {
             return;
         };
-        let steps_per_second = f64::from(self.project.bpm) / 60.0 * 4.0;
-        let length = ((seconds * steps_per_second).ceil() as u32).max(1);
-        let end = start + length;
         let preferred = self.playlist.record_track;
         self.playlist.record_track = Some(self.record.take_track);
-        let track = self.take_track_for(start, end);
+        self.place_take(path, seconds, start);
         self.playlist.record_track = preferred;
         self.record.levels.clear();
+    }
+
+    /// Song step where the running audio take started.
+    pub fn take_start(&self) -> Option<u32> {
+        self.record.audio_start
+    }
+
+    /// Adds the take at `path` to the Playlist at step `start`, on the record track if it
+    /// is free there. One undo step.
+    pub(super) fn place_take(&mut self, path: &Path, seconds: f64, start: u32) {
+        let steps_per_second = f64::from(self.project.bpm) / 60.0 * 4.0;
+        let length = ((seconds * steps_per_second).ceil() as u32).max(1);
+        let track = self.take_track_for(start, start + length);
         let mut out = self.project.playlist.clips.clone();
         out.push(Clip {
             track,
@@ -696,5 +706,33 @@ mod tests {
         assert_eq!((n.start, n.length), (loop_ticks - 12, 24));
         let n = recorded_note(48, 48, loop_ticks, 60, 100);
         assert_eq!(n.length, 1);
+    }
+
+    #[test]
+    fn the_song_exports_whole_wherever_the_marker_is() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        shell.song_mode = true;
+        let source = ClipSource::Pattern(shell.project.patterns[0].id);
+        shell.edit(Command::SetClips(vec![Clip::new(0, 0, 160, source)]));
+        shell.set_marker(128.0);
+        assert_eq!(shell.export_plan().length, 160);
+        shell.edit(Command::SetLoopRegion(Some((16, 48))));
+        assert_eq!(shell.export_plan().length, 32);
+    }
+
+    #[test]
+    fn a_tempo_change_keeps_the_whole_take_in_one_undo_step() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, nomus_core::Project::with_default_kit(), None);
+        shell.begin_audio_take();
+        shell.add_recorded_clip(Path::new("/tmp/take.wav"), 8.0);
+        let before = shell.project.playlist.clips.clone();
+        shell.set_tempo(150.0);
+        let steps = shell.project.playlist.clips[0].length;
+        assert!((shell.steps_to_seconds(f64::from(steps)) - 8.0).abs() < 1e-6);
+        shell.undo();
+        assert_eq!(shell.project.playlist.clips, before);
+        assert!((shell.project.bpm - 120.0).abs() < 1e-6);
     }
 }

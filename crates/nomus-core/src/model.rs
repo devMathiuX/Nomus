@@ -1187,6 +1187,53 @@ impl Playlist {
     }
 }
 
+/// The clips after a tempo change from `from` to `to` BPM. Positions are musical, so
+/// patterns and automation stay as they are, but audio plays at its own speed: its length
+/// in ticks changes with the tempo so that it still plays the same part of its file.
+///
+/// - Every audio clip still starts on the same tick of the song and point of its file.
+/// - Pieces of a cut clip that follow each other without a break move as one clip.
+/// - Audio that runs right up to a different audio clip on its track (a rearranged beat)
+///   keeps its place in the bar instead: it plays until that next clip, as before.
+pub fn retime_clips(clips: &[Clip], from: f32, to: f32) -> Vec<Clip> {
+    let k = f64::from(to.clamp(MIN_BPM, MAX_BPM)) / f64::from(from.clamp(MIN_BPM, MAX_BPM));
+    let scale = |ticks: u64| (ticks as f64 * k).round() as u64;
+    let mut out = clips.to_vec();
+    let mut audio: Vec<usize> = (0..out.len()).filter(|i| out[*i].is_fine()).collect();
+    audio.sort_by_key(|&i| (clips[i].track, clips[i].start_tick()));
+    let touches = |a: &Clip, b: &Clip| a.track == b.track && a.end_tick() == b.start_tick();
+    let continues = |a: &Clip, b: &Clip| {
+        touches(a, b)
+            && a.source == b.source
+            && a.offset_ticks() + a.length_ticks() == b.offset_ticks()
+    };
+    let mut rest = audio.as_slice();
+    while !rest.is_empty() {
+        let n = 1 + rest
+            .windows(2)
+            .take_while(|w| continues(&clips[w[0]], &clips[w[1]]))
+            .count();
+        let (run, after) = rest.split_at(n);
+        rest = after;
+        let on_the_beat = after
+            .first()
+            .is_some_and(|&next| touches(&clips[run[n - 1]], &clips[next]));
+        let start = clips[run[0]].start_tick();
+        let offset = scale(clips[run[0]].offset_ticks());
+        for &i in run {
+            let c = &clips[i];
+            let (mut a, mut b) = (c.start_tick() - start, c.end_tick() - start);
+            if !on_the_beat {
+                (a, b) = (scale(a), scale(b).max(scale(a) + 1));
+                out[i].fade_in = scale(u64::from(c.fade_in)) as u32;
+                out[i].fade_out = scale(u64::from(c.fade_out)) as u32;
+            }
+            out[i].place(start + a, b - a, offset + a);
+        }
+    }
+    out
+}
+
 /// Sorts clips canonically and clamps their fields to valid ranges.
 pub fn normalize_clips(clips: &mut Vec<Clip>) {
     for c in clips.iter_mut() {
