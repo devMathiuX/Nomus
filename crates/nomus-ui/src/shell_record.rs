@@ -436,6 +436,15 @@ impl Shell {
         self.stop_audio_take();
     }
 
+    /// Stops the transport if a take is being recorded, which ends the take. The app then
+    /// gets a [`RecordRequest::Stop`].
+    pub fn stop_recording(&mut self) {
+        if self.transport.playing && self.is_recording_audio() {
+            self.toggle_play(self.frame_time);
+        }
+        self.stop_audio_take();
+    }
+
     fn stop_audio_take(&mut self) {
         if self.record.audio_start.is_some() {
             self.record.request = Some(RecordRequest::Stop);

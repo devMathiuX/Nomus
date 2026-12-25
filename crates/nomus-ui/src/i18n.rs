@@ -302,6 +302,13 @@ fn spanish(english: &str) -> Option<&'static str> {
         }
         "Restore" => "Recuperar",
         "Discard" => "Descartar",
+        // Leaving with unsaved changes.
+        "Save the changes?" => "¿Guardar los cambios?",
+        "If you don't save them, the changes are lost." => {
+            "Si no los guardas, los cambios se pierden."
+        }
+        "Don't save" => "No guardar",
+        "Cancel" => "Cancelar",
         // Browser.
         "Remove" => "Quitar",
         "Add folder…" => "Añadir carpeta…",

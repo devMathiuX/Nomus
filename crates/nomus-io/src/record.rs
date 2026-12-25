@@ -97,7 +97,7 @@ impl Writer {
                 let mut header_at = Instant::now();
                 loop {
                     // Whole frames only, or the header would not match the data.
-                    if samples % 2 == 0 && header_at.elapsed() >= HEADER_INTERVAL {
+                    if samples.is_multiple_of(2) && header_at.elapsed() >= HEADER_INTERVAL {
                         wav.flush().map_err(|e| err(&e))?;
                         header_at = Instant::now();
                     }

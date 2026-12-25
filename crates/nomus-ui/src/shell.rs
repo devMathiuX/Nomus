@@ -7,6 +7,7 @@ use nomus_core::{Command, History, PatternId, Project};
 use nomus_engine::{EngineCommand, EngineEvent, EngineHandle, FxSync, MIXER_TRACKS};
 
 pub use file::{FileRequest, LostTake};
+pub use unsaved::{Leave, UnsavedAnswer};
 
 use crate::i18n::{self, tr};
 use crate::logo;
@@ -54,6 +55,9 @@ mod command_palette;
 
 #[path = "shell_keys.rs"]
 mod keys;
+
+#[path = "shell_unsaved.rs"]
+mod unsaved;
 
 #[path = "shell_window.rs"]
 mod window;
@@ -344,6 +348,7 @@ pub struct Shell {
     automation: automation::AutomationState,
     keymap: keys::Keymap,
     keys: keys::KeysState,
+    unsaved: unsaved::UnsavedState,
     /// The window has no system title bar: the top bar moves, resizes and closes it.
     own_frame: bool,
 }
@@ -413,6 +418,7 @@ impl Shell {
             automation: automation::AutomationState::default(),
             keymap: keys::Keymap::default(),
             keys: keys::KeysState::default(),
+            unsaved: unsaved::UnsavedState::default(),
             own_frame: false,
         }
     }
@@ -626,9 +632,12 @@ impl Shell {
         let now = ui.input(|i| i.time);
         self.frame_time = now;
         self.poll_engine(now);
-        self.handle_palette_shortcut(ui);
-        if !self.palette_state_open() {
-            self.handle_shortcuts(ui);
+        self.unsaved_escape(ui);
+        if !self.asking_unsaved() {
+            self.handle_palette_shortcut(ui);
+            if !self.palette_state_open() {
+                self.handle_shortcuts(ui);
+            }
         }
         self.update_title(ui);
         let beat = self.beat_position(now);
@@ -701,6 +710,7 @@ impl Shell {
         self.command_palette(ui);
         self.settings_window(ui);
         self.shortcuts_window(ui);
+        self.unsaved_question(ui);
         if self.own_frame {
             window::resize_borders(ui.ctx());
         }
