@@ -111,7 +111,7 @@ impl Shell {
 
     /// Like [`Shell::add_automation_clip`], flat at the normalized value `value`.
     pub(super) fn add_automation_clip_at(&mut self, target: AutomationTarget, value: f32) {
-        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let bar = self.project.time_signature.steps_per_bar();
         let start = self.project.playlist.loop_region.map_or(0, |(a, _)| a);
         let length = bar * 4;
         let end = start + length;
@@ -138,9 +138,9 @@ impl Shell {
         self.edit(Command::SetClips(out));
         self.automation.editing = Some((track, start));
         self.notify(
-            format!(
+            crate::i18n::tr_with(
                 "Automation clip for {} added to the Playlist",
-                self.automation_name(target)
+                &[&self.automation_name(target)],
             ),
             false,
         );
@@ -230,9 +230,11 @@ impl Shell {
             .default_pos(ui.ctx().content_rect().center() - vec2(260.0, 120.0))
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new("Click to add a point · drag to move · right-click to delete")
-                        .color(p.text_muted)
-                        .size(11.0),
+                    RichText::new(crate::i18n::tr(
+                        "Click to add a point · drag to move · right-click to delete",
+                    ))
+                    .color(p.text_muted)
+                    .size(11.0),
                 );
                 result = curve_editor(ui, &p, target, &points, length, drag);
             });

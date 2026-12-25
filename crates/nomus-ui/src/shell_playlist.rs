@@ -153,6 +153,8 @@ struct Drag {
     kind: DragKind,
     original: Vec<Clip>,
     index: usize,
+    /// The other selected clips, moved along with it.
+    others: Vec<usize>,
     origin: Pos2,
 }
 
@@ -369,7 +371,7 @@ impl Shell {
             return region;
         }
         let from = self.playlist.play_from;
-        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let bar = self.project.time_signature.steps_per_bar();
         let to = if recording {
             from.saturating_add(nomus_engine::MAX_SONG_STEPS)
         } else {
@@ -508,7 +510,9 @@ impl Shell {
         if audio.is_empty() {
             if !paths.is_empty() {
                 self.notify(
-                    "Only audio files (wav, mp3, flac, ogg, aiff) can be dropped here",
+                    crate::i18n::tr(
+                        "Only audio files (wav, mp3, flac, ogg, aiff) can be dropped here",
+                    ),
                     true,
                 );
             }
@@ -556,7 +560,7 @@ impl Shell {
         match self.playlist.snap {
             Snap::None | Snap::Step => 1,
             Snap::Beat => 4,
-            Snap::Bar => u32::from(self.project.time_signature.numerator.max(1)) * 4,
+            Snap::Bar => self.project.time_signature.steps_per_bar(),
         }
     }
 
@@ -1011,7 +1015,7 @@ impl Shell {
                 ClipSource::Audio { .. } | ClipSource::Automation { .. } => true,
             })
             .collect();
-        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let bar = self.project.time_signature.steps_per_bar();
         let song_len = self.project.song_length();
         self.playlist_keys(ui);
         self.playlist_toolbar(ui, beat);
@@ -1113,7 +1117,7 @@ impl Shell {
         let tool = self.playlist.tool;
         let (resp, painter) = ui.allocate_painter(content, Sense::click_and_drag());
         let o = resp.rect.min.to_vec2();
-        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let bar = self.project.time_signature.steps_per_bar();
         // Holding Alt bypasses the snap, as in FL Studio.
         let alt = ui.input(|i| i.modifiers.alt);
         let snap = if alt { 1 } else { self.snap_steps() };
@@ -1201,6 +1205,7 @@ impl Shell {
         let first_bar = step_at(viewport.min.x) / bar;
         let last_bar = step_at(viewport.max.x) / bar + 1;
         let beat_lines = bar as f32 * step_w >= 48.0;
+        let per_beat = self.project.time_signature.steps_per_beat();
         for b in first_bar..=last_bar {
             let x = HEADER_W + (b * bar) as f32 * step_w;
             painter.line_segment(
@@ -1208,8 +1213,8 @@ impl Shell {
                 Stroke::new(1.0, grid(0.08)),
             );
             if beat_lines {
-                for k in 1..bar / 4 {
-                    let bx = x + (k * 4) as f32 * step_w;
+                for k in 1..bar / per_beat {
+                    let bx = x + (k * per_beat) as f32 * step_w;
                     painter.line_segment(
                         [pos2(bx, RULER_H) + o, pos2(bx, content.y) + o],
                         Stroke::new(1.0, grid(0.045)),
@@ -1296,8 +1301,8 @@ impl Shell {
             if label_every > 1 || bar as f32 * step_w < 24.0 {
                 continue;
             }
-            for k in 1..bar / 4 {
-                let tx = x + (k * 4) as f32 * step_w;
+            for k in 1..bar / per_beat {
+                let tx = x + (k * per_beat) as f32 * step_w;
                 painter.line_segment(
                     [
                         pos2(tx, viewport.min.y + RULER_H - 4.0) + o,
@@ -1320,6 +1325,7 @@ impl Shell {
                 kind,
                 original: clips.to_vec(),
                 index,
+                others: Vec::new(),
                 origin: press,
             };
             if in_ruler(press) {
@@ -1348,7 +1354,15 @@ impl Shell {
                 if !self.playlist.selected.contains(&clips[i]) {
                     self.playlist.selected = vec![clips[i].clone()];
                 }
-                self.playlist.drag = Some(start(kind, i));
+                let mut drag = start(kind, i);
+                if kind == DragKind::Move {
+                    // The rest of the selection moves along.
+                    let selected = &self.playlist.selected;
+                    drag.others = (0..clips.len())
+                        .filter(|k| *k != i && selected.contains(&clips[*k]))
+                        .collect();
+                }
+                self.playlist.drag = Some(drag);
             } else if tool == Tool::Select {
                 self.playlist.drag = Some(start(DragKind::Rubber, 0));
             } else if tool == Tool::Slice {
@@ -1376,9 +1390,10 @@ impl Shell {
         {
             let moved = drag_result(&d, q, step_w, snap_ticks);
             if moved != clips {
-                let new = moved[d.index].clone();
+                let dragged = std::iter::once(&d.index).chain(&d.others);
+                let selected = dragged.map(|k| moved[*k].clone()).collect();
                 self.preview_clips(moved);
-                self.playlist.selected = vec![new];
+                self.playlist.selected = selected;
             }
         }
         if resp.drag_stopped()
@@ -1705,7 +1720,7 @@ impl Shell {
             }
         }
         if self.transport.playing && self.song_mode && beat < 0.0 {
-            let left = (-beat).ceil() as u32;
+            let left = (-beat * 4.0 / f64::from(per_beat)).ceil() as u32;
             let galley = ui.painter().layout_no_wrap(
                 format!("{}  {left}", tr("Count-in")),
                 FontId::proportional(20.0),
@@ -2182,13 +2197,25 @@ fn drag_result(d: &Drag, q: Pos2, step_w: f32, snap: u32) -> Vec<Clip> {
     );
     match d.kind {
         DragKind::Move => {
-            c.place(
-                round(start + delta).max(0) as u64,
-                length as u64,
-                offset as u64,
-            );
-            let dt = ((q.y - d.origin.y) / TRACK_H).round() as i64;
-            c.track = (i64::from(c.track) + dt).clamp(0, i64::from(PLAYLIST_TRACKS - 1)) as u16;
+            let group = || std::iter::once(&d.index).chain(&d.others);
+            let clips = || group().filter_map(|k| d.original.get(*k));
+            // The clip under the pointer snaps; the others keep their distance to it, and
+            // the whole group stops where its first clip meets the edge.
+            let first = clips().map(Clip::start_tick).min().unwrap_or(0);
+            let shift = (round(start + delta) - start).max(-first.cast_signed());
+            let top = clips().map(|c| i64::from(c.track)).min().unwrap_or(0);
+            let bottom = clips().map(|c| i64::from(c.track)).max().unwrap_or(0);
+            let dt = (((q.y - d.origin.y) / TRACK_H).round() as i64)
+                .clamp(-top, i64::from(PLAYLIST_TRACKS - 1) - bottom);
+            for k in group() {
+                let Some(c) = out.get_mut(*k) else { continue };
+                c.place(
+                    (c.start_tick().cast_signed() + shift).max(0) as u64,
+                    c.length_ticks(),
+                    c.offset_ticks(),
+                );
+                c.track = (i64::from(c.track) + dt) as u16;
+            }
         }
         DragKind::Resize => {
             let new = (round(start + length + delta) - start).max(snap.min(length));
@@ -2245,6 +2272,7 @@ mod tests {
             kind: DragKind::Move,
             original: vec![clip(16, 16)],
             index: 0,
+            others: vec![],
             origin: pos2(HEADER_W + 20.0 * 8.0, RULER_H + TRACK_H * 1.5),
         };
         let q = pos2(HEADER_W + 30.0 * 8.0, RULER_H + TRACK_H * 3.5);
@@ -2253,11 +2281,34 @@ mod tests {
     }
 
     #[test]
+    fn selected_clips_move_together() {
+        let bar = 16 * TICKS_PER_STEP;
+        let mut original = vec![clip(16, 16), clip(20, 4), clip(64, 16)];
+        original[1].track = 2;
+        let d = Drag {
+            kind: DragKind::Move,
+            original,
+            index: 0,
+            others: vec![1],
+            origin: pos2(HEADER_W + 20.0 * 8.0, RULER_H + TRACK_H * 1.5),
+        };
+        let at = |x: f32, track: f32| pos2(HEADER_W + x * 8.0, RULER_H + TRACK_H * track);
+        let places = |q| -> Vec<_> {
+            let out = drag_result(&d, q, 8.0, bar);
+            out.iter().map(|c| (c.start, c.track)).collect()
+        };
+        assert_eq!(places(at(36.0, 3.5)), [(32, 3), (36, 4), (64, 1)]);
+        // Against the corner, the group keeps its shape.
+        assert_eq!(places(at(0.0, 0.0)), [(0, 0), (4, 1), (64, 1)]);
+    }
+
+    #[test]
     fn resize_keeps_one_snap_unit() {
         let d = Drag {
             kind: DragKind::Resize,
             original: vec![clip(0, 32)],
             index: 0,
+            others: vec![],
             origin: pos2(HEADER_W + 32.0 * 8.0, RULER_H + 5.0),
         };
         let out = drag_result(&d, pos2(0.0, RULER_H + 5.0), 8.0, 16 * TICKS_PER_STEP);
@@ -2300,6 +2351,7 @@ mod tests {
             kind: DragKind::ResizeLeft,
             original: vec![audio(16, 32)],
             index: 0,
+            others: vec![],
             origin: pos2(HEADER_W + 16.0 * 8.0, RULER_H + TRACK_H * 1.5),
         };
         let out = drag_result(
@@ -2320,6 +2372,7 @@ mod tests {
             kind: DragKind::FadeIn,
             original: vec![audio(0, 16)],
             index: 0,
+            others: vec![],
             origin: pos2(HEADER_W + 4.0, RULER_H + TRACK_H + 6.0),
         };
         // 8 points per step = 3 ticks per point: 16 points = 48 ticks.

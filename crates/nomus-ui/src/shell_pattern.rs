@@ -86,7 +86,7 @@ impl Shell {
             });
             ui.add_space(6.0);
             ui.separator();
-            if ui.button("Clone pattern").clicked() {
+            if ui.button(crate::i18n::tr("Clone pattern")).clicked() {
                 if let Ok(c) = Command::clone_pattern(&self.project, pattern.id) {
                     cmd = Some(c);
                 }
@@ -94,8 +94,11 @@ impl Shell {
             }
             let deletable = self.project.patterns.len() > 1;
             if ui
-                .add_enabled(deletable, egui::Button::new("Delete pattern"))
-                .on_disabled_hover_text("A project keeps at least one pattern")
+                .add_enabled(
+                    deletable,
+                    egui::Button::new(crate::i18n::tr("Delete pattern")),
+                )
+                .on_disabled_hover_text(crate::i18n::tr("A project keeps at least one pattern"))
                 .clicked()
             {
                 cmd = Some(Command::RemovePattern {

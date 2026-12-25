@@ -276,7 +276,14 @@ impl Vst3Plugin {
         out
     }
 
-    /// Whether the plugin asked to be reloaded (its buses or layout changed).
+    /// How many frames late the plugin's output is. Ask once it is active.
+    pub fn latency(&self) -> u32 {
+        // SAFETY: documented query.
+        unsafe { self.processor.getLatencySamples() }
+    }
+
+    /// Whether the plugin asked to be deactivated and activated again since the last call
+    /// (its latency, buses or layout changed).
     pub fn restart_requested(&self) -> bool {
         self.handler.restart.swap(false, Ordering::AcqRel)
     }
@@ -389,6 +396,8 @@ impl Vst3Plugin {
             }
         }
         self.active = true;
+        // Whatever it asked for until now, it has.
+        self.restart_requested();
         let (edit_tx, edit_rx) = rtrb::RingBuffer::new(EDIT_RING);
         let (feedback_tx, feedback_rx) = rtrb::RingBuffer::new(EDIT_RING);
         *self

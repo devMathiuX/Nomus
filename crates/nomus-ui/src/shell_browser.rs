@@ -67,6 +67,13 @@ pub(super) struct BrowserState {
     saved_root: Option<PathBuf>,
 }
 
+impl BrowserState {
+    /// Lets files that could not be loaded be tried again.
+    pub(super) fn forget_failures(&mut self) {
+        self.cache.retain(|_, sample| sample.is_some());
+    }
+}
+
 impl std::fmt::Debug for BrowserState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserState")
@@ -249,7 +256,10 @@ impl Shell {
             Ok(data) => Some(Arc::new(data)),
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e, "sample load failed");
-                self.notify(format!("Could not load sample: {e}"), true);
+                self.notify(
+                    crate::i18n::tr_with("Could not load sample: {}", &[&e]),
+                    true,
+                );
                 None
             }
         };

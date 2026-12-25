@@ -18,7 +18,7 @@ use symphonia::core::meta::MetadataOptions;
 pub const AUDIO_EXTENSIONS: &[&str] = &["wav", "flac", "ogg", "mp3", "aif", "aiff"];
 
 /// Longest sample accepted, in seconds. Longer files are truncated.
-pub const MAX_SAMPLE_SECONDS: u32 = 600;
+pub const MAX_SAMPLE_SECONDS: u32 = 1800;
 
 /// Why a sample could not be loaded.
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +130,11 @@ fn decode(path: &Path) -> Result<(Vec<Vec<f32>>, u32), SampleError> {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
+            // Cut short or followed by junk: keep what there is, like every player does.
+            Err(e) if channels.iter().any(|c| !c.is_empty()) => {
+                tracing::warn!(path = %path.display(), error = %e, "audio file ends early");
+                break;
+            }
             Err(e) => return Err(decode_err(path, e)),
         };
         if packet.track_id != track_id {
@@ -151,7 +156,8 @@ fn decode(path: &Path) -> Result<(Vec<Vec<f32>>, u32), SampleError> {
         buf.copy_to_slice_interleaved(&mut interleaved);
         for frame in interleaved.chunks_exact(n_ch) {
             for (c, out) in channels.iter_mut().enumerate() {
-                out.push(frame[c]);
+                // The channel count can drop inside a file (joined MP3s).
+                out.push(frame[c.min(n_ch - 1)]);
             }
         }
         if channels[0].len() >= max_frames {

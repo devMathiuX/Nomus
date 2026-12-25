@@ -153,6 +153,40 @@ fn offline_render_is_deterministic_regardless_of_block_size() {
 }
 
 #[test]
+fn metronome_counts_eighths_in_six_eight() {
+    let mut project = Project::new();
+    project.time_signature = nomus_core::TimeSignature {
+        numerator: 6,
+        denominator: 8,
+    };
+    let (mut engine, mut handle) = Engine::new(SR);
+    let plan = RenderPlan::compile(&project, project.patterns[0].id);
+    handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+    handle.send(EngineCommand::SetMetronome(true)).unwrap();
+    handle.send(EngineCommand::Play).unwrap();
+    // 120 BPM: one eighth = 12 000 frames, one bar = 6 eighths.
+    let mut l = vec![0.0f32; 12_000 * 7];
+    let mut r = l.clone();
+    for (a, b) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+        engine.process(a, b);
+    }
+    let peak = |beat: usize| {
+        let from = beat * 12_000;
+        l[from..from + 2_000]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    for beat in 1..6 {
+        assert!(peak(beat) > 0.05, "click on eighth {beat}");
+        assert!(peak(0) > peak(beat) * 1.2, "only the bar is accented");
+    }
+    assert!(
+        peak(6) > peak(5) * 1.2,
+        "the next bar starts after 6 eighths"
+    );
+}
+
+#[test]
 fn metronome_clicks_on_beats_with_bar_accent() {
     let (mut engine, mut handle) = Engine::new(SR);
     let plan = RenderPlan::compile(&Project::new(), Project::new().patterns[0].id);

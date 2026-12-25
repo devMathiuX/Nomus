@@ -41,6 +41,18 @@ pub struct TimeSignature {
     pub denominator: u8,
 }
 
+impl TimeSignature {
+    /// Steps (sixteenth notes) in one beat: 4 for x/4, 2 for x/8.
+    pub fn steps_per_beat(self) -> u32 {
+        (16 / u32::from(self.denominator.max(1))).max(1)
+    }
+
+    /// Steps (sixteenth notes) in one bar: 16 for 4/4, 12 for 6/8.
+    pub fn steps_per_bar(self) -> u32 {
+        (u32::from(self.numerator.max(1)) * 16 / u32::from(self.denominator.max(1))).max(1)
+    }
+}
+
 impl Default for TimeSignature {
     fn default() -> Self {
         Self {
@@ -1396,7 +1408,7 @@ impl Project {
     /// Song length in steps: the end of the last clip whose source exists, rounded up to
     /// a whole bar (at least one bar).
     pub fn song_length(&self) -> u32 {
-        let bar = u32::from(self.time_signature.numerator.max(1)) * 4;
+        let bar = self.time_signature.steps_per_bar();
         let end = self
             .playlist
             .clips

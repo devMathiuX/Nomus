@@ -10,6 +10,7 @@
 //! * [`render_offline`] runs the exact same code path faster than real time (export).
 #![deny(missing_docs)]
 
+mod delay;
 mod denormal;
 mod engine;
 mod plan;

@@ -19,6 +19,7 @@ pub mod vst3;
 
 pub use host::{
     ClapProcessor, HostRequests, HostedPlugin, MAX_BLOCK, NoteEvent, ParamChange, ParamInfo,
+    Transport,
 };
 
 /// The audio-thread half of a plugin of either format.
@@ -55,6 +56,14 @@ impl PluginProcessor {
         match self {
             Self::Clap(p) => p.process_with(left, right, notes, params),
             Self::Vst3(p) => p.process_with(left, right, notes, params),
+        }
+    }
+
+    /// Tells the plugin where the song is at the start of the next block. Real-time safe.
+    pub fn set_transport(&mut self, transport: &Transport) {
+        match self {
+            Self::Clap(p) => p.set_transport(transport),
+            Self::Vst3(p) => p.set_transport(transport),
         }
     }
 

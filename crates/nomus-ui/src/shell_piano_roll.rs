@@ -568,12 +568,13 @@ impl Shell {
         // Vertical lines: steps, beats (stronger) and bars.
         let first_step = (x_tick(w, viewport.min.x).max(0) / i64::from(TICKS_PER_STEP)) as u32;
         let last_step = (x_tick(w, viewport.max.x).max(0) / i64::from(TICKS_PER_STEP)) as u32 + 1;
-        let beats_per_bar = u32::from(self.project.time_signature.numerator.max(1));
+        let bar = self.project.time_signature.steps_per_bar();
+        let beat = self.project.time_signature.steps_per_beat();
         for step in first_step..=last_step {
             let x = tick_x(w, i64::from(step * TICKS_PER_STEP));
-            let (w, c) = if step % (4 * beats_per_bar) == 0 {
+            let (w, c) = if step.is_multiple_of(bar) {
                 (1.5, p.text_muted.gamma_multiply(0.5))
-            } else if step % 4 == 0 {
+            } else if (step % bar).is_multiple_of(beat) {
                 (1.0, p.line_subtle)
             } else {
                 (1.0, p.line_subtle.gamma_multiply(0.45))

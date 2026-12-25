@@ -153,7 +153,11 @@ fn matches(query: &str) -> Vec<(&'static str, Action)> {
     let mut found: Vec<(i32, usize)> = ACTIONS
         .iter()
         .enumerate()
-        .filter_map(|(i, (name, _))| score(name, query).map(|s| (s, i)))
+        .filter_map(|(i, (name, _))| {
+            score(crate::i18n::tr(name), query)
+                .max(score(name, query))
+                .map(|s| (s, i))
+        })
         .collect();
     found.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
     found
@@ -188,7 +192,7 @@ impl Shell {
             return;
         }
         let p = self.palette;
-        let found: Vec<(&str, String, Action)> = matches(&self.palette_state.query)
+        let found: Vec<(&'static str, String, Action)> = matches(&self.palette_state.query)
             .into_iter()
             .map(|(name, action)| (name, self.keymap.hint(ui.ctx(), action), action))
             .collect();
@@ -224,7 +228,7 @@ impl Shell {
                         ui.set_width(440.0);
                         let edit = ui.add(
                             egui::TextEdit::singleline(&mut state.query)
-                                .hint_text("Type a command…")
+                                .hint_text(crate::i18n::tr("Type a command…"))
                                 .desired_width(f32::INFINITY),
                         );
                         edit.request_focus();
@@ -233,14 +237,17 @@ impl Shell {
                         }
                         ui.add_space(4.0);
                         if found.is_empty() {
-                            ui.label(RichText::new("No matching command").color(p.text_muted));
+                            ui.label(
+                                RichText::new(crate::i18n::tr("No matching command"))
+                                    .color(p.text_muted),
+                            );
                         }
                         for (i, (name, keys, action)) in found.iter().enumerate() {
                             let selected = i == state.selected;
                             let r = ui.add(
                                 egui::Button::selectable(
                                     selected,
-                                    RichText::new(*name).color(p.text_primary),
+                                    RichText::new(crate::i18n::tr(name)).color(p.text_primary),
                                 )
                                 .shortcut_text(
                                     RichText::new(keys.as_str())

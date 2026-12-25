@@ -16,10 +16,12 @@ mod updater;
 mod window_icon;
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use nomus_core::{Command, Project};
-use nomus_io::{AudioOutput, MidiInputs, Recording};
+use nomus_io::{AudioOutput, MidiInputs, Recording, TakeStart};
+use nomus_ui::i18n::{tr, tr_with};
 use nomus_ui::{
     ExportFormat, ExportSettings, FileRequest, Leave, LostTake, RecordRequest, SampleBackend,
     SampleData, Shell, UnsavedAnswer,
@@ -27,14 +29,25 @@ use nomus_ui::{
 use session::{AUTOSAVE_SECONDS, Session};
 use updater::Updater;
 
+/// Time between attempts to open an audio output once the one in use is gone.
+const AUDIO_RETRY: Duration = Duration::from_secs(2);
+
+/// Longest wait for sound from a recording input that has just been opened.
+const INPUT_TIMEOUT: Duration = Duration::from_secs(3);
+
 struct NomusApp {
     shell: Shell,
     /// Keeps the audio stream alive; `None` when no output device is available.
     audio: Option<AudioOutput>,
+    /// When to try to open the audio output again, after its device went away.
+    retry_audio: Option<Instant>,
     /// Keeps the MIDI input connections open.
     _midi: Option<MidiInputs>,
     /// The audio take being recorded.
     recording: Option<Recording>,
+    /// The input of the take is open but still waking up; the song starts by then at the
+    /// latest.
+    take_opening: Option<Instant>,
     /// Engine sample rate (samples are decoded at it; exports render at it).
     sample_rate: u32,
     session: Session,
@@ -103,10 +116,12 @@ impl NomusApp {
         match nomus_project::load(&path) {
             Ok(project) => {
                 self.shell
-                    .notify(format!("Opened {}", path.display()), false);
+                    .notify(tr_with("Opened {}", &[&path.display()]), false);
                 self.shell.replace_project(project, Some(path));
             }
-            Err(e) => self.shell.notify(format!("Could not open: {e}"), true),
+            Err(e) => self
+                .shell
+                .notify(tr_with("Could not open: {}", &[&e]), true),
         }
     }
 
@@ -128,12 +143,13 @@ impl NomusApp {
         match nomus_project::save(&self.shell.project, &path) {
             Ok(()) => {
                 self.shell
-                    .notify(format!("Saved {}", path.display()), false);
+                    .notify(tr_with("Saved {}", &[&path.display()]), false);
                 self.shell.mark_saved(path);
                 true
             }
             Err(e) => {
-                self.shell.notify(format!("Could not save: {e}"), true);
+                self.shell
+                    .notify(tr_with("Could not save: {}", &[&e]), true);
                 false
             }
         }
@@ -165,7 +181,7 @@ impl NomusApp {
                     Ok(data) => self.shell.import_midi(&name, &data),
                     Err(e) => self
                         .shell
-                        .notify(format!("Could not read {name}: {e}"), true),
+                        .notify(tr_with("Could not read {}: {}", &[&name, &e]), true),
                 }
             }
             FileRequest::ChooseSampleFolder => {
@@ -187,10 +203,10 @@ impl NomusApp {
                 match std::fs::write(&path, data) {
                     Ok(()) => self
                         .shell
-                        .notify(format!("Exported {}", path.display()), false),
+                        .notify(tr_with("Exported {}", &[&path.display()]), false),
                     Err(e) => self
                         .shell
-                        .notify(format!("Could not export MIDI: {e}"), true),
+                        .notify(tr_with("Could not export MIDI: {}", &[&e]), true),
                 }
             }
         }
@@ -216,7 +232,7 @@ impl NomusApp {
             RecordRequest::Start => {
                 let Some(dir) = self.recordings_dir() else {
                     self.shell.cancel_audio_take();
-                    self.shell.notify("No folder for recordings", true);
+                    self.shell.notify(tr("No folder for recordings"), true);
                     return;
                 };
                 // "Take 1.wav", "Take 2.wav", …: short names that read well on clips.
@@ -227,12 +243,12 @@ impl NomusApp {
                 let started = std::fs::create_dir_all(&dir)
                     .map_err(|e| e.to_string())
                     .and_then(|()| {
-                        Recording::start_skipping(
-                            &path,
-                            self.shell.input_device(),
-                            self.shell.record_skip_seconds(),
-                        )
-                        .map_err(|e| e.to_string())
+                        let start = TakeStart {
+                            heard: self.audio.as_ref().map(AudioOutput::heard_start),
+                            count_in: self.shell.record_skip_seconds(),
+                        };
+                        Recording::start_at(&path, self.shell.input_device(), start)
+                            .map_err(|e| e.to_string())
                     });
                 match started {
                     Ok(rec) => {
@@ -240,13 +256,12 @@ impl NomusApp {
                         if let Some(start) = self.shell.take_start() {
                             self.session.take_started(&path, start);
                         }
-                        // Start the transport now that the input is open, so the take
-                        // lines up with the song.
-                        self.shell.audio_take_started();
+                        self.take_opening = Some(Instant::now() + INPUT_TIMEOUT);
                     }
                     Err(e) => {
                         self.shell.cancel_audio_take();
-                        self.shell.notify(format!("Recording failed: {e}"), true);
+                        self.shell
+                            .notify(tr_with("Recording failed: {}", &[&e]), true);
                     }
                 }
             }
@@ -257,34 +272,48 @@ impl NomusApp {
                 };
                 let finished = rec.finish();
                 self.session.take_ended();
+                let never_started = self.take_opening.take().is_some();
                 match finished {
                     // Stopped during the count-in (or right away): nothing was recorded,
                     // so no clip that would point at an empty file.
-                    Ok(take) if take.seconds() < 0.05 => {
+                    Ok(take) if never_started || take.seconds() < 0.05 => {
                         let _ = std::fs::remove_file(&take.path);
                         self.shell.cancel_audio_take();
                         self.shell
-                            .notify("Stopped before recording started: nothing saved", false);
+                            .notify(tr("Stopped before recording started: nothing saved"), false);
                     }
                     Ok(take) => {
                         self.shell.add_recorded_clip(&take.path, take.seconds());
-                        let mut msg = format!(
-                            "Recorded {:.1} s to {}",
-                            take.seconds(),
-                            take.path.display()
+                        let mut msg = tr_with(
+                            "Recorded {} s to {}",
+                            &[&format!("{:.1}", take.seconds()), &take.path.display()],
                         );
                         if take.overruns > 0 {
-                            msg.push_str(" (some audio was dropped: the disk was too slow)");
+                            msg.push_str(tr(" (some audio was dropped: the disk was too slow)"));
                         }
                         self.shell.notify(msg, take.overruns > 0);
                     }
                     Err(e) => {
                         self.shell.cancel_audio_take();
-                        self.shell.notify(format!("Recording failed: {e}"), true);
+                        self.shell
+                            .notify(tr_with("Recording failed: {}", &[&e]), true);
                     }
                 }
             }
         }
+    }
+
+    /// Starts the transport once sound comes in from the input, so the take does not miss
+    /// its beginning.
+    fn start_take_when_ready(&mut self, ctx: &egui::Context) {
+        let (Some(rec), Some(deadline)) = (&self.recording, self.take_opening) else {
+            return;
+        };
+        if rec.is_capturing() || Instant::now() >= deadline {
+            self.take_opening = None;
+            self.shell.audio_take_started();
+        }
+        ctx.request_repaint();
     }
 
     /// Renders the current pattern to a WAV file chosen by the user.
@@ -344,13 +373,15 @@ impl NomusApp {
         let result = if settings.stems {
             let name_of = |t: u8| names.get(usize::from(t)).cloned().unwrap_or_default();
             nomus_io::export_stems_with(&path, &stem, &job, name_of, &mut plugins)
-                .map(|files| format!("Exported {} stems to {}", files.len(), path.display()))
+                .map(|files| tr_with("Exported {} stems to {}", &[&files.len(), &path.display()]))
         } else {
             nomus_io::export_with(&path, &job, &mut plugins).map(|frames| {
-                format!(
-                    "Exported {:.1} s to {}",
-                    frames as f64 / f64::from(self.sample_rate),
-                    path.display()
+                tr_with(
+                    "Exported {} s to {}",
+                    &[
+                        &format!("{:.1}", frames as f64 / f64::from(self.sample_rate)),
+                        &path.display(),
+                    ],
                 )
             })
         };
@@ -360,8 +391,39 @@ impl NomusApp {
         }
         match result {
             Ok(done) => self.shell.notify(done, false),
-            Err(e) => self.shell.notify(format!("Export failed: {e}"), true),
+            Err(e) => self.shell.notify(tr_with("Export failed: {}", &[&e]), true),
         }
+    }
+
+    /// Moves the sound to the new default output when the device in use goes away.
+    fn keep_audio(&mut self, ctx: &egui::Context) {
+        let Some(audio) = self.audio.as_mut().filter(|a| a.is_lost()) else {
+            return;
+        };
+        let now = Instant::now();
+        if self.retry_audio.is_none_or(|at| now >= at) {
+            match audio.reopen() {
+                Ok(()) => {
+                    self.retry_audio = None;
+                    self.shell.notify(
+                        tr("The audio output changed: playing on the new one"),
+                        false,
+                    );
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("audio output lost: {e}");
+                    if self.retry_audio.is_none() {
+                        self.shell.notify(
+                            tr_with("No sound: the audio output was disconnected ({})", &[&e]),
+                            true,
+                        );
+                    }
+                    self.retry_audio = Some(now + AUDIO_RETRY);
+                }
+            }
+        }
+        ctx.request_repaint_after(AUDIO_RETRY);
     }
 
     fn maybe_autosave(&mut self, ctx: &egui::Context) {
@@ -407,6 +469,7 @@ impl eframe::App for NomusApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.keep_audio(ui.ctx());
         if let Some(audio) = &self.audio {
             self.shell.set_dsp_load(audio.load());
         }
@@ -417,9 +480,20 @@ impl eframe::App for NomusApp {
         if let Some((leave, answer)) = self.shell.take_unsaved_answer() {
             self.leave_answered(ui.ctx(), leave, answer);
         }
+        let cut = self.recording.as_ref().is_some_and(Recording::is_lost);
+        if cut {
+            self.shell.stop_recording();
+        }
         if let Some(req) = self.shell.take_record_request() {
             self.handle_record_request(req);
         }
+        if cut {
+            self.shell.notify(
+                tr("The recording input was disconnected: the take ends there"),
+                true,
+            );
+        }
+        self.start_take_when_ready(ui.ctx());
         if let Some(rec) = &self.recording {
             self.shell.set_input_level(rec.take_peak());
         }
@@ -537,6 +611,7 @@ fn offer_lost_take(shell: &mut Shell, session: &Session, sample_rate: u32) {
     let Some((path, start)) = session.lost_take() else {
         return;
     };
+    let _ = nomus_io::center_one_sided(&path);
     match nomus_io::load_sample(&path, sample_rate) {
         Ok(take) if take.seconds() >= 0.05 => shell.offer_lost_take(LostTake {
             seconds: f64::from(take.seconds()),
@@ -544,6 +619,18 @@ fn offer_lost_take(shell: &mut Shell, session: &Session, sample_rate: u32) {
             start,
         }),
         _ => session.take_ended(),
+    }
+}
+
+/// Opens the audio output, or goes on without sound.
+fn start_audio(ctx: &egui::Context) -> (Option<AudioOutput>, Option<nomus_ui::EngineHandle>) {
+    let ctx = ctx.clone();
+    match AudioOutput::start(move || ctx.request_repaint()) {
+        Ok((audio, handle)) => (Some(audio), Some(handle)),
+        Err(e) => {
+            tracing::warn!("audio disabled: {e}");
+            (None, None)
+        }
     }
 }
 
@@ -588,13 +675,7 @@ fn main() -> Result<()> {
             window_icon::set(cc);
             #[cfg(target_os = "macos")]
             mac_quit::close_window_on_quit(cc);
-            let (audio, mut engine) = match AudioOutput::start() {
-                Ok((audio, handle)) => (Some(audio), Some(handle)),
-                Err(e) => {
-                    tracing::warn!("audio disabled: {e}");
-                    (None, None)
-                }
-            };
+            let (audio, mut engine) = start_audio(&cc.egui_ctx);
             let sample_rate = audio.as_ref().map_or(48_000, AudioOutput::sample_rate);
             let midi = engine
                 .as_mut()
@@ -622,12 +703,15 @@ fn main() -> Result<()> {
             if let Some(path) = opened {
                 match nomus_project::load(&path) {
                     Ok(project) => shell.replace_project(project, Some(path)),
-                    Err(e) => shell.notify(format!("Could not open: {e}"), true),
+                    Err(e) => shell.notify(tr_with("Could not open: {}", &[&e]), true),
                 }
             } else if recovered.is_none()
                 && let Some(m) = midi.as_ref().filter(|m| !m.port_names().is_empty())
             {
-                shell.notify(format!("MIDI input: {}", m.port_names().join(", ")), false);
+                shell.notify(
+                    tr_with("MIDI input: {}", &[&m.port_names().join(", ")]),
+                    false,
+                );
             }
             if let Some(project) = recovered {
                 shell.offer_recovery(project);
@@ -638,8 +722,10 @@ fn main() -> Result<()> {
             Ok(Box::new(NomusApp {
                 shell,
                 audio,
+                retry_audio: None,
                 _midi: midi,
                 recording: None,
+                take_opening: None,
                 sample_rate,
                 session,
                 autosaved_revision: 0,

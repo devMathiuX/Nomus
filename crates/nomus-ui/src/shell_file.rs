@@ -91,6 +91,8 @@ impl Shell {
         }
         // The new project's plugins start from its own saved states.
         self.stop_plugins();
+        // Files that were missing before may be back.
+        self.browser.forget_failures();
         self.project = project;
         self.history = History::new();
         self.pattern = self.project.patterns[0].id;
@@ -222,12 +224,15 @@ impl Shell {
         let midi = match nomus_project::midi::import(data) {
             Ok(m) => m,
             Err(e) => {
-                self.notify(format!("Could not import {name}: {e}"), true);
+                self.notify(
+                    crate::i18n::tr_with("Could not import {}: {}", &[&name, &e]),
+                    true,
+                );
                 return;
             }
         };
         if midi.tracks.is_empty() {
-            self.notify(format!("{name} has no notes"), true);
+            self.notify(crate::i18n::tr_with("{} has no notes", &[&name]), true);
             return;
         }
         self.commit_take();
@@ -266,10 +271,13 @@ impl Shell {
         self.pattern = pattern_id;
         let tempo = midi
             .bpm
-            .map(|b| format!(" (file tempo {b:.0} BPM)"))
+            .map(|b| crate::i18n::tr_with(" (file tempo {} BPM)", &[&format!("{b:.0}")]))
             .unwrap_or_default();
         self.notify(
-            format!("Imported {name}: {added} channel(s) in a new pattern{tempo}"),
+            crate::i18n::tr_with(
+                "Imported {}: {} channel(s) in a new pattern{}",
+                &[&name, &added, &tempo],
+            ),
             false,
         );
     }

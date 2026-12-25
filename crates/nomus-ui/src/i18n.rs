@@ -74,6 +74,19 @@ pub fn tr(english: &'static str) -> &'static str {
     }
 }
 
+/// [`tr`] for a text with `{}` gaps, filled with `args` in order.
+pub fn tr_with(english: &'static str, args: &[&dyn std::fmt::Display]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for (i, part) in tr(english).split("{}").enumerate() {
+        if let Some(arg) = i.checked_sub(1).and_then(|i| args.get(i)) {
+            let _ = write!(out, "{arg}");
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 /// The Spanish text of an English string, when there is one.
 #[allow(clippy::too_many_lines, clippy::match_same_arms)] // one flat table
 fn spanish(english: &str) -> Option<&'static str> {
@@ -372,6 +385,127 @@ Cortar: corta en las líneas más finas que ves, acerca el zoom para cortar más
 Alt: ignora el ajuste al colocar, mover o cortar\n\
 Inicio: vuelve al principio · Shift+0: centra en la posición · Shift+4: muestra toda la canción"
         }
+        // Messages, menus and windows.
+        "Open in Piano Roll" => "Abrir en el Piano Roll",
+        "Delete channel" => "Borrar canal",
+        "Automate" => "Automatizar",
+        "Click to add a point · drag to move · right-click to delete" => {
+            "Clic para agregar un punto · arrastrar para moverlo · clic derecho para borrarlo"
+        }
+        "Automation clip for {} added to the Playlist" => {
+            "Se agregó a la Playlist un clip de automatización para {}"
+        }
+        "Export audio" => "Exportar audio",
+        "Renders the song (or its loop region), then a 2 s release tail." => {
+            "Exporta la canción (o la zona de bucle) y 2 s más para que termine de sonar."
+        }
+        "Renders the current pattern, then a 2 s release tail." => {
+            "Exporta el patrón actual y 2 s más para que termine de sonar."
+        }
+        "Format" => "Formato",
+        "Loops" => "Repeticiones",
+        "Stems" => "Pistas separadas",
+        "One file per mixer track" => "Un archivo por canal del mixer",
+        "Writes a file for every mixer track that has channels routed to it, into a folder you choose." => {
+            "Guarda un archivo por cada canal del mixer que tiene sonidos, en la carpeta que elijas."
+        }
+        "Octave" => "Octava",
+        "Press keys…" => "Pulsa las teclas…",
+        "Keyboard shortcuts" => "Atajos de teclado",
+        "Click a shortcut, then press the new keys. Esc cancels, Backspace removes it." => {
+            "Haz clic en un atajo y pulsa las teclas nuevas. Esc cancela, Retroceso lo quita."
+        }
+        "Reset to defaults" => "Volver a los originales",
+        "Type a command…" => "Escribe un comando…",
+        "No matching command" => "Ningún comando coincide",
+        "Play / Stop" => "Reproducir / Detener",
+        "Metronome on/off" => "Metrónomo sí/no",
+        "Pattern mode" => "Modo patrón",
+        "Song mode" => "Modo canción",
+        "Show Channel Rack" => "Mostrar Channel Rack",
+        "Show Piano Roll" => "Mostrar Piano Roll",
+        "Show Playlist" => "Mostrar Playlist",
+        "Show Mixer" => "Mostrar Mixer",
+        "Show/hide browser" => "Mostrar/ocultar navegador",
+        "New project" => "Proyecto nuevo",
+        "Open project…" => "Abrir proyecto…",
+        "Save project" => "Guardar proyecto",
+        "Save project as…" => "Guardar proyecto como…",
+        "New pattern variation" => "Nueva variación del patrón",
+        "Toggle light/dark theme" => "Cambiar tema claro/oscuro",
+        "Reduce motion on/off" => "Reducir movimiento sí/no",
+        "Clone pattern" => "Clonar patrón",
+        "Delete pattern" => "Borrar patrón",
+        "A project keeps at least one pattern" => "El proyecto necesita al menos un patrón",
+        "Could not start plugin {}: {}" => "No se pudo iniciar el plugin {}: {}",
+        "Could not open the plugin editor: {}" => "No se pudo abrir la ventana del plugin: {}",
+        "Could not restart a plugin: {}" => "No se pudo reiniciar un plugin: {}",
+        "Plugin not running." => "El plugin no está funcionando.",
+        "This plugin's editor cannot be shown in its own window yet." => {
+            "La ventana de este plugin todavía no se puede mostrar."
+        }
+        "Close editor" => "Cerrar ventana",
+        "Open editor" => "Abrir ventana",
+        "Could not import {}: {}" => "No se pudo importar {}: {}",
+        "{} has no notes" => "{} no tiene notas",
+        " (file tempo {} BPM)" => " (tempo del archivo: {} BPM)",
+        "Imported {}: {} channel(s) in a new pattern{}" => {
+            "Se importó {}: {} canal(es) en un patrón nuevo{}"
+        }
+        "Could not load sample: {}" => "No se pudo cargar el audio: {}",
+        "Only audio files (wav, mp3, flac, ogg, aiff) can be dropped here" => {
+            "Aquí solo se pueden soltar archivos de audio (wav, mp3, flac, ogg, aiff)"
+        }
+        "Opened {}" => "Se abrió {}",
+        "Could not open: {}" => "No se pudo abrir: {}",
+        "Saved {}" => "Se guardó {}",
+        "Could not save: {}" => "No se pudo guardar: {}",
+        "Could not read {}: {}" => "No se pudo leer {}: {}",
+        "Exported {}" => "Se exportó {}",
+        "Could not export MIDI: {}" => "No se pudo exportar el MIDI: {}",
+        "Recording failed: {}" => "No se pudo grabar: {}",
+        "Export failed: {}" => "No se pudo exportar: {}",
+        "MIDI input: {}" => "Entrada MIDI: {}",
+        "No sound: the audio output was disconnected ({})" => {
+            "Sin sonido: se desconectó la salida de audio ({})"
+        }
+        "Exported {} stems to {}" => "Se exportaron {} pistas en {}",
+        "Recorded {} s to {}" => "Se grabaron {} s en {}",
+        "Exported {} s to {}" => "Se exportaron {} s en {}",
+        "No folder for recordings" => "No hay carpeta para las grabaciones",
+        "Stopped before recording started: nothing saved" => {
+            "Se detuvo antes de empezar a grabar: no se guardó nada"
+        }
+        "The audio output changed: playing on the new one" => {
+            "Cambió la salida de audio: el sonido sigue por la nueva"
+        }
+        " (some audio was dropped: the disk was too slow)" => {
+            " (se perdió algo de audio: el disco es muy lento)"
+        }
+        "The recording input was disconnected: the take ends there" => {
+            "Se desconectó la entrada de grabación: la toma termina ahí"
+        }
+        "Checking for updates" => "Buscando actualizaciones",
+        "Nomus is up to date" => "Nomus está actualizado",
+        "Update installed" => "Actualización instalada",
+        "Could not update Nomus" => "No se pudo actualizar Nomus",
+        "A new version of Nomus is available" => "Hay una versión nueva de Nomus",
+        "Asking GitHub for the latest release…" => "Consultando la última versión en GitHub…",
+        "Hide" => "Ocultar",
+        "Later" => "Más tarde",
+        "Open download page" => "Abrir la página de descarga",
+        "Skip this version" => "Omitir esta versión",
+        "You can keep working while it downloads." => {
+            "Puedes seguir trabajando mientras se descarga."
+        }
+        "Restart now" => "Reiniciar ahora",
+        "Update now" => "Actualizar ahora",
+        "Version {} is the latest release." => "La versión {} es la última.",
+        "Updating to Nomus {}" => "Actualizando a Nomus {}",
+        "Nomus {} is ready. Restart Nomus to start using it." => {
+            "Nomus {} está listo. Reinicia Nomus para empezar a usarlo."
+        }
+        "Nomus {} is out. You have {}." => "Ya salió Nomus {}. Tienes la {}.",
         _ => return None,
     })
 }
@@ -385,6 +519,10 @@ mod tests {
         set_language(Language::Spanish);
         assert_eq!(tr("Settings"), "Ajustes");
         assert_eq!(tr("No such text"), "No such text");
+        assert_eq!(
+            tr_with("Could not save: {}", &[&7]),
+            "No se pudo guardar: 7"
+        );
         set_language(Language::English);
         assert_eq!(tr("Settings"), "Settings");
     }

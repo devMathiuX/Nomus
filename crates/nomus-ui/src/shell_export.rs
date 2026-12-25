@@ -110,7 +110,8 @@ impl Shell {
         let mut go = false;
         let song = self.song_mode;
         let settings = &mut self.export.settings;
-        egui::Window::new("Export audio")
+        egui::Window::new(crate::i18n::tr("Export audio"))
+            .id(egui::Id::unique("export_window"))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
@@ -121,13 +122,13 @@ impl Shell {
                 } else {
                     "Renders the current pattern, then a 2 s release tail."
                 };
-                ui.label(RichText::new(what).color(p.text_muted));
+                ui.label(RichText::new(crate::i18n::tr(what)).color(p.text_muted));
                 ui.add_space(6.0);
                 egui::Grid::new("export_grid")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("Format");
+                        ui.label(crate::i18n::tr("Format"));
                         egui::ComboBox::from_id_salt("export_format")
                             .selected_text(settings.format.label())
                             .show_ui(ui, |ui| {
@@ -137,20 +138,23 @@ impl Shell {
                             });
                         ui.end_row();
                         if !song {
-                            ui.label("Loops");
+                            ui.label(crate::i18n::tr("Loops"));
                             ui.add(egui::DragValue::new(&mut settings.loops).range(1..=64));
                             ui.end_row();
                         }
-                        ui.label("Stems");
-                        ui.checkbox(&mut settings.stems, "One file per mixer track")
-                            .on_hover_text(
-                                "Writes a file for every mixer track that has channels \
+                        ui.label(crate::i18n::tr("Stems"));
+                        ui.checkbox(
+                            &mut settings.stems,
+                            crate::i18n::tr("One file per mixer track"),
+                        )
+                        .on_hover_text(crate::i18n::tr(
+                            "Writes a file for every mixer track that has channels \
                                  routed to it, into a folder you choose.",
-                            );
+                        ));
                         ui.end_row();
                     });
                 ui.add_space(8.0);
-                if ui.button("Export…").clicked() {
+                if ui.button(crate::i18n::tr("Export…")).clicked() {
                     go = true;
                 }
             });
