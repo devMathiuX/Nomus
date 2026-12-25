@@ -5,6 +5,7 @@
 //! The automatic check runs at most once a day, and never in debug builds or when
 //! `NOMUS_NO_UPDATE_CHECK` is set. "Skip this version" is remembered.
 
+use nomus_ui::i18n::{tr, tr_with};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -239,53 +240,57 @@ impl Updater {
             match &state {
                 State::Idle => {}
                 State::Checking => {
-                    ui.heading("Checking for updates");
+                    ui.heading(tr("Checking for updates"));
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Asking GitHub for the latest release…");
+                        ui.label(tr("Asking GitHub for the latest release…"));
                     });
                 }
                 State::UpToDate => {
-                    ui.heading("Nomus is up to date");
-                    ui.label(format!(
+                    ui.heading(tr("Nomus is up to date"));
+                    ui.label(tr_with(
                         "Version {} is the latest release.",
-                        update::current_version()
+                        &[&update::current_version()],
                     ));
                     close = buttons(ui, |ui| ui.button("OK").clicked());
                 }
                 State::Available(release) => close = self.available(ui, release),
                 State::Downloading(version, done) => {
-                    ui.heading(format!("Updating to Nomus {version}"));
+                    ui.heading(tr_with("Updating to Nomus {}", &[&version]));
                     ui.add(egui::ProgressBar::new(*done).show_percentage());
                     ui.label(
-                        RichText::new("You can keep working while it downloads.")
+                        RichText::new(tr("You can keep working while it downloads."))
                             .weak()
                             .small(),
                     );
-                    close = buttons(ui, |ui| ui.button("Hide").clicked());
+                    close = buttons(ui, |ui| ui.button(tr("Hide")).clicked());
                 }
                 State::Installed(version) => {
-                    ui.heading("Update installed");
-                    ui.label(format!(
-                        "Nomus {version} is ready. Restart Nomus to start using it."
+                    ui.heading(tr("Update installed"));
+                    ui.label(tr_with(
+                        "Nomus {} is ready. Restart Nomus to start using it.",
+                        &[&version],
                     ));
                     close = buttons(ui, |ui| {
-                        if ui.button(RichText::new("Restart now").strong()).clicked() {
+                        if ui
+                            .button(RichText::new(tr("Restart now")).strong())
+                            .clicked()
+                        {
                             action = Action::Restart;
                         }
-                        ui.button("Later").clicked()
+                        ui.button(tr("Later")).clicked()
                     });
                 }
                 State::Failed(err) => {
-                    ui.heading("Could not update Nomus");
+                    ui.heading(tr("Could not update Nomus"));
                     ui.label(err);
                     close = buttons(ui, |ui| {
-                        if ui.button("Open download page").clicked() {
+                        if ui.button(tr("Open download page")).clicked() {
                             ui.ctx()
                                 .open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE));
                             return true;
                         }
-                        ui.button("Close").clicked()
+                        ui.button(tr("Close")).clicked()
                     });
                 }
             }
@@ -306,11 +311,10 @@ impl Updater {
 impl Updater {
     /// The "new version" pop-up body. Returns whether to close it.
     fn available(&mut self, ui: &mut egui::Ui, release: &Release) -> bool {
-        ui.heading("A new version of Nomus is available");
-        ui.label(format!(
+        ui.heading(tr("A new version of Nomus is available"));
+        ui.label(tr_with(
             "Nomus {} is out. You have {}.",
-            release.version,
-            update::current_version()
+            &[&release.version, &update::current_version()],
         ));
         if !release.notes.trim().is_empty() {
             ui.add_space(6.0);
@@ -327,14 +331,16 @@ impl Updater {
         let mut skip = false;
         let close = buttons(ui, |ui| {
             if can_install {
-                install = ui.button(RichText::new("Update now").strong()).clicked();
-            } else if ui.button("Open download page").clicked() {
+                install = ui
+                    .button(RichText::new(tr("Update now")).strong())
+                    .clicked();
+            } else if ui.button(tr("Open download page")).clicked() {
                 ui.ctx()
                     .open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE));
                 return true;
             }
-            skip = ui.button("Skip this version").clicked();
-            ui.button("Later").clicked() || skip
+            skip = ui.button(tr("Skip this version")).clicked();
+            ui.button(tr("Later")).clicked() || skip
         });
         if skip {
             self.prefs.skipped = Some(release.version.to_string());

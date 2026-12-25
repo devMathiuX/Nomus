@@ -449,7 +449,9 @@ impl IComponentHandlerTrait for ComponentHandler {
     }
 
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
-        let reload = (RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged) as i32;
+        let reload = (RestartFlags_::kReloadComponent
+            | RestartFlags_::kIoChanged
+            | RestartFlags_::kLatencyChanged) as i32;
         if flags & reload != 0 {
             self.restart.store(true, Ordering::Release);
         }

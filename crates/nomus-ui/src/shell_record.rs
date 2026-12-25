@@ -256,7 +256,7 @@ impl Shell {
         let start = self.playlist.marker.floor() as u32;
         self.playlist.marker = f64::from(start);
         self.playlist.play_from = start;
-        let bar = u32::from(self.project.time_signature.numerator.max(1)) * 4;
+        let bar = self.project.time_signature.steps_per_bar();
         self.record.take_track = self.take_track_for(start, start + bar);
         self.record.skip_seconds = if self.playlist.count_in {
             f64::from(bar) * 15.0 / f64::from(self.project.bpm.max(1.0))
@@ -292,7 +292,7 @@ impl Shell {
             return;
         }
         let count_in = if self.playlist.count_in {
-            u32::from(self.project.time_signature.numerator.max(1)) * 4
+            self.project.time_signature.steps_per_bar()
         } else {
             0
         };

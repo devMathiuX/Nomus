@@ -11,12 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use clack_extensions::gui::{HostGui, PluginGui};
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams};
 use clack_extensions::state::PluginState;
 use clack_extensions::timer::{HostTimer, PluginTimer};
-use clack_host::events::Match;
-use clack_host::events::event_types::{NoteOffEvent, NoteOnEvent, ParamValueEvent};
+use clack_host::events::event_types::{
+    NoteOffEvent, NoteOnEvent, ParamValueEvent, TransportEvent, TransportFlags,
+};
+use clack_host::events::{EventFlags, EventHeader, Match};
 use clack_host::prelude::*;
+use clack_host::utils::{BeatTime, SecondsTime};
 
 use crate::ScanError;
 use crate::editor::MainThread;
@@ -55,6 +59,8 @@ pub struct Shared {
     pub(crate) timer: OnceLock<Option<PluginTimer>>,
     /// The plugin's params extension, if it has one.
     pub(crate) params: OnceLock<Option<PluginParams>>,
+    /// The plugin's latency extension, if it has one.
+    pub(crate) latency: OnceLock<Option<PluginLatency>>,
     /// The plugin reported that the user closed its editor window.
     pub(crate) editor_closed: AtomicBool,
 }
@@ -65,6 +71,7 @@ impl<'a> SharedHandler<'a> for Shared {
         let _ = self.gui.set(instance.get_extension());
         let _ = self.timer.set(instance.get_extension());
         let _ = self.params.set(instance.get_extension());
+        let _ = self.latency.set(instance.get_extension());
     }
 
     fn request_restart(&self) {
@@ -89,7 +96,82 @@ impl HostHandlers for NomusHost {
     type AudioProcessor<'a> = ();
 
     fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Shared) {
-        builder.register::<HostGui>().register::<HostTimer>();
+        builder
+            .register::<HostGui>()
+            .register::<HostTimer>()
+            .register::<HostLatency>();
+    }
+}
+
+impl HostLatencyImpl for MainThread {
+    /// Plugins only change their latency while they are activated, and it is read right
+    /// after that ([`HostedPlugin::latency`]).
+    fn changed(&self) {}
+}
+
+/// Where the song is, as plugins see it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transport {
+    /// Whether the song is playing.
+    pub playing: bool,
+    /// Tempo in beats per minute.
+    pub tempo: f64,
+    /// Beats in a bar (time-signature numerator).
+    pub beats_per_bar: u8,
+    /// Note value of one beat of the bar (time-signature denominator).
+    pub beat_unit: u8,
+    /// Song position in quarter notes.
+    pub beats: f64,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            tempo: 120.0,
+            beats_per_bar: 4,
+            beat_unit: 4,
+            beats: 0.0,
+        }
+    }
+}
+
+impl Transport {
+    /// Song position in seconds.
+    pub fn seconds(&self) -> f64 {
+        self.beats * 60.0 / self.tempo.max(1.0)
+    }
+
+    /// Number of the current bar, from `0`, and the quarter note it starts on.
+    pub fn bar(&self) -> (f64, f64) {
+        let len = f64::from(self.beats_per_bar.max(1)) * 4.0 / f64::from(self.beat_unit.max(1));
+        let bar = (self.beats / len).floor();
+        (bar, bar * len)
+    }
+
+    fn clap(&self) -> TransportEvent {
+        let (bar, bar_start) = self.bar();
+        let mut flags = TransportFlags::HAS_TEMPO
+            | TransportFlags::HAS_BEATS_TIMELINE
+            | TransportFlags::HAS_SECONDS_TIMELINE
+            | TransportFlags::HAS_TIME_SIGNATURE;
+        flags.set(TransportFlags::IS_PLAYING, self.playing);
+        TransportEvent {
+            header: EventHeader::new_core(0, EventFlags::empty()),
+            flags,
+            song_pos_beats: BeatTime::from_float(self.beats),
+            song_pos_seconds: SecondsTime::from_float(self.seconds()),
+            tempo: self.tempo,
+            tempo_inc: 0.0,
+            loop_start_beats: BeatTime::default(),
+            loop_end_beats: BeatTime::default(),
+            loop_start_seconds: SecondsTime::default(),
+            loop_end_seconds: SecondsTime::default(),
+            bar_start: BeatTime::from_float(bar_start),
+            bar_number: bar as i32,
+            time_signature_numerator: u16::from(self.beats_per_bar.max(1)),
+            time_signature_denominator: u16::from(self.beat_unit.max(1)),
+        }
     }
 }
 
@@ -169,6 +251,7 @@ impl HostedPlugin {
                 gui: OnceLock::new(),
                 timer: OnceLock::new(),
                 params: OnceLock::new(),
+                latency: OnceLock::new(),
                 editor_closed: AtomicBool::new(false),
             },
             |_| MainThread::default(),
@@ -265,6 +348,18 @@ impl HostedPlugin {
         out
     }
 
+    /// How many frames late the plugin's output is. Ask once it is active.
+    pub fn latency(&mut self) -> u32 {
+        self.shared(|h| h.latency.get().copied().flatten())
+            .map_or(0, |ext| ext.get(&self.instance.plugin_handle()))
+    }
+
+    /// Whether the plugin asked to be deactivated and activated again since the last
+    /// call.
+    pub fn restart_requested(&self) -> bool {
+        self.requests.restart.swap(false, Ordering::AcqRel)
+    }
+
     /// Requests the plugin has raised.
     pub fn requests(&self) -> &HostRequests {
         &self.requests
@@ -284,6 +379,8 @@ impl HostedPlugin {
                 id: String::new(),
                 message: e.to_string(),
             })?;
+        // Whatever it asked for until now, it has.
+        self.restart_requested();
         Ok(ClapProcessor {
             processor: Some(stopped.into()),
             input: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
@@ -293,6 +390,7 @@ impl HostedPlugin {
             events: EventBuffer::with_capacity(MAX_EVENTS),
             out_events: EventBuffer::with_capacity(MAX_EVENTS),
             steady_time: 0,
+            transport: Transport::default(),
         })
     }
 
@@ -318,6 +416,7 @@ pub struct ClapProcessor {
     events: EventBuffer,
     out_events: EventBuffer,
     steady_time: u64,
+    transport: Transport,
 }
 
 impl std::fmt::Debug for ClapProcessor {
@@ -327,6 +426,11 @@ impl std::fmt::Debug for ClapProcessor {
 }
 
 impl ClapProcessor {
+    /// Tells the plugin where the song is at the start of the next block.
+    pub fn set_transport(&mut self, transport: &Transport) {
+        self.transport = *transport;
+    }
+
     /// Processes one stereo block in place: `left`/`right` hold the input and receive
     /// the output. `notes` must be sorted by frame. Blocks longer than [`MAX_BLOCK`]
     /// are split. Real-time safe (no allocation) as long as at most 256 notes arrive per
@@ -432,7 +536,7 @@ impl ClapProcessor {
             &input_events,
             &mut output_events,
             Some(self.steady_time),
-            None,
+            Some(&self.transport.clap()),
         );
         self.steady_time += n as u64;
         if result.is_err() {

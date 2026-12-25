@@ -19,7 +19,7 @@ assert_no_alloc.workspace = true
 criterion.workspace = true
 clack-host = { version = "0.2", features = ["clack-plugin"] }
 clack-plugin = "0.2"
-clack-extensions = { version = "0.2", features = ["clack-plugin", "params"] }
+clack-extensions = { version = "0.2", features = ["clack-plugin", "latency", "params"] }
 
 [lints]
 workspace = true

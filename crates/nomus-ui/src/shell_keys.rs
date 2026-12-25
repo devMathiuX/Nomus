@@ -394,17 +394,18 @@ impl Shell {
         }
         let mut open = true;
         let mut reset = false;
-        egui::Window::new("Keyboard shortcuts")
+        egui::Window::new(crate::i18n::tr("Keyboard shortcuts"))
+            .id(egui::Id::unique("shortcuts_window"))
             .default_pos(ui.ctx().content_rect().center() - vec2(210.0, 260.0))
             .open(&mut open)
             .collapsible(false)
             .default_size(vec2(420.0, 480.0))
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new(
+                    RichText::new(crate::i18n::tr(
                         "Click a shortcut, then press the new keys. Esc cancels, \
                          Backspace removes it.",
-                    )
+                    ))
                     .size(11.0)
                     .color(p.text_muted),
                 );
@@ -418,14 +419,17 @@ impl Shell {
                             .striped(true)
                             .show(ui, |ui| {
                                 for (name, action) in ACTIONS {
-                                    ui.label(RichText::new(*name).color(p.text_primary));
+                                    ui.label(
+                                        RichText::new(crate::i18n::tr(name)).color(p.text_primary),
+                                    );
                                     let keys: Vec<String> = self
                                         .keymap
                                         .shortcuts(*action)
                                         .map(|s| ui.ctx().format_shortcut(s))
                                         .collect();
                                     let text = if self.keys.capturing == Some(*action) {
-                                        RichText::new("Press keys…").color(p.accent_pulse)
+                                        RichText::new(crate::i18n::tr("Press keys…"))
+                                            .color(p.accent_pulse)
                                     } else if keys.is_empty() {
                                         RichText::new("—").color(p.text_muted)
                                     } else {
@@ -441,7 +445,7 @@ impl Shell {
                             });
                     });
                 ui.add_space(6.0);
-                if ui.button("Reset to defaults").clicked() {
+                if ui.button(crate::i18n::tr("Reset to defaults")).clicked() {
                     reset = true;
                 }
             });

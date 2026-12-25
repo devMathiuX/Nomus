@@ -1,6 +1,8 @@
 //! Plugin instrument voices: note scheduling around a [`PluginProcessor`].
 
-use nomus_plugins::{MAX_BLOCK, NoteEvent, ParamChange, PluginProcessor};
+use nomus_plugins::{MAX_BLOCK, NoteEvent, ParamChange, PluginProcessor, Transport};
+
+use crate::delay::{DelayLine, MAX_LATENCY};
 
 /// Most note events one plugin voice takes per block; extra events are dropped.
 const MAX_BLOCK_EVENTS: usize = 512;
@@ -23,6 +25,8 @@ pub struct PluginVoice {
     params: Vec<(u32, f64, f64, f64)>,
     /// Parameter changes for the coming block (at most one per parameter).
     changes: Vec<ParamChange>,
+    /// Holds an effect's input back as long as the plugin does, to mix the two.
+    dry: DelayLine,
 }
 
 impl PluginVoice {
@@ -39,7 +43,33 @@ impl PluginVoice {
             pending_offs: Vec::with_capacity(MAX_PENDING_OFFS),
             params: Vec::new(),
             changes: Vec::new(),
+            dry: DelayLine::default(),
         }
+    }
+
+    /// Declares how many frames late the plugin's output is, so the engine can hold
+    /// everything else back to match. Allocates; call off the audio thread.
+    #[must_use]
+    pub fn with_latency(mut self, frames: u32) -> Self {
+        self.dry = DelayLine::new((frames as usize).min(MAX_LATENCY));
+        self
+    }
+
+    /// The latency given to [`PluginVoice::with_latency`], in frames.
+    pub fn latency(&self) -> usize {
+        self.dry.frames()
+    }
+
+    /// Delays the input of an effect as much as the plugin delays its output. Real-time
+    /// safe.
+    pub(crate) fn delay_dry(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.dry.process(left, right);
+    }
+
+    /// Tells the plugin where the song is at the start of the coming block. Real-time
+    /// safe.
+    pub(crate) fn set_transport(&mut self, transport: &Transport) {
+        self.processor.set_transport(transport);
     }
 
     /// Declares the plugin's automatable parameters as (id, min, max), so automation can

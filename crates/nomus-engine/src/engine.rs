@@ -4,13 +4,15 @@ use std::sync::Arc;
 
 use nomus_core::{ChannelId, FX_SLOTS};
 use nomus_dsp::{Click, DrumVoice, EffectParams, EffectUnit, SampleData, SamplerVoice, Synth};
-use nomus_plugins::MAX_BLOCK;
+use nomus_plugins::{MAX_BLOCK, Transport};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use nomus_core::TICKS_PER_STEP;
 
+use crate::delay::{Ahead, Alignment, History, MAX_LATENCY};
 use crate::plan::{
-    LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanMixer, PlanTrack, PlanVoice, RenderPlan,
+    LaneTarget, MAX_CHANNELS, MIXER_TRACKS, ParamOwner, PlanChannel, PlanClip, PlanMixer,
+    PlanVoice, RenderPlan,
 };
 use crate::plugin::PluginVoice;
 
@@ -150,7 +152,8 @@ pub enum EngineEvent {
         key: u8,
         /// Velocity `1..=127`, or `0` for a note-off.
         velocity: u8,
-        /// Transport position when the block that handled it started, in steps.
+        /// Transport position the player was hearing when the note came in, in steps
+        /// (the engine is ahead of it by the output's and the plugins' latency).
         steps: f64,
         /// Whether the transport was running.
         playing: bool,
@@ -200,6 +203,61 @@ fn plugin_of<'a>(
         .iter_mut()
         .find(|(c, _)| *c == id)
         .map(|(_, v)| &mut **v)
+}
+
+/// The audio clip of `ch` that is under way at `tick` (it began before it), as an index
+/// into its notes.
+fn clip_at(ch: &PlanChannel, tick: f64) -> Option<usize> {
+    if ch.clips.is_empty() {
+        return None;
+    }
+    ch.notes
+        .iter()
+        .position(|n| f64::from(n.start) < tick && f64::from(n.start) + f64::from(n.length) > tick)
+}
+
+/// An audio clip under way.
+#[derive(Clone, Copy)]
+struct Sounding<'a> {
+    sample: &'a Arc<SampleData>,
+    clip: PlanClip,
+    velocity: f32,
+    /// Ticks from the plan's position to the clip's start and end.
+    start: f64,
+    end: f64,
+}
+
+impl<'a> Sounding<'a> {
+    /// The clip under way on channel `channel` at `tick`.
+    fn at(plan: &'a RenderPlan, channel: usize, tick: f64) -> Option<Self> {
+        let ch = plan.channels.get(channel)?;
+        let PlanVoice::Sampler(Some(sample)) = &ch.voice else {
+            return None;
+        };
+        let k = clip_at(ch, tick)?;
+        let note = ch.notes[k];
+        Some(Self {
+            sample,
+            clip: *ch.clips.get(k)?,
+            velocity: note.velocity,
+            start: f64::from(note.start) - tick,
+            end: f64::from(note.start) + f64::from(note.length) - tick,
+        })
+    }
+
+    /// Same file at the same point.
+    fn same_audio(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self.sample, other.sample)
+            && self.clip.offset == other.clip.offset
+            && (self.start - other.start).abs() < 0.5
+    }
+
+    /// Same end, gain and fades as well.
+    fn same_shape(&self, other: &Self) -> bool {
+        self.clip == other.clip
+            && self.velocity == other.velocity
+            && (self.end - other.end).abs() < 0.5
+    }
 }
 
 /// Starts a note now: on the channel's plugin voice if it has one, otherwise as a
@@ -338,9 +396,14 @@ pub struct Engine {
     /// Count-in of the running start: (length, steps played so far). The plan waits
     /// until it is over; only the metronome sounds.
     count_in: Option<(f64, f64)>,
-    /// Start audio clips already under way when the plan begins (after a
-    /// [`EngineCommand::PlayFrom`]).
-    catch_up: bool,
+    /// Channels whose audio clip already under way has to start in the coming block
+    /// (after a [`EngineCommand::PlayFrom`], or a plan that changed it).
+    catch_up: [bool; MAX_CHANNELS],
+    /// The transport started since the last [`Engine::take_started`].
+    started: bool,
+    /// Frames from rendering a block until it is heard (see
+    /// [`Engine::set_output_latency`]).
+    output_latency: u32,
     commands: Consumer<EngineCommand>,
     events: Producer<EngineEvent>,
     garbage: Producer<Garbage>,
@@ -367,6 +430,16 @@ pub struct Engine {
     bus: Vec<[Vec<f32>; 2]>,
     /// Built-in voice triggers of the current block, in frame order.
     triggers: Vec<Trigger>,
+    /// Delays that line up the mixer tracks.
+    alignment: Alignment,
+    /// Frames until the delay buffers have run dry, `0` when no plugin has latency.
+    delaying: usize,
+    /// Per mixer track, input that is due after the current block.
+    ahead: Vec<Ahead>,
+    /// Per mixer track, its recent signal for late sidechain keys.
+    history: Vec<History>,
+    /// The metronome's recent signal, to delay it like everything else.
+    clicks: History,
 }
 
 /// The UI-side end of the engine queues.
@@ -523,7 +596,9 @@ impl Engine {
             stop_at_step: None,
             pending_count_in: 0,
             count_in: None,
-            catch_up: false,
+            catch_up: [false; MAX_CHANNELS],
+            started: false,
+            output_latency: 0,
             commands: cmd_rx,
             events: ev_tx,
             garbage: gb_tx,
@@ -542,6 +617,11 @@ impl Engine {
                 .map(|_| [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]])
                 .collect(),
             triggers: Vec::with_capacity(MAX_TRIGGERS),
+            alignment: Alignment::default(),
+            delaying: 0,
+            ahead: (0..MIXER_TRACKS).map(|_| Ahead::new()).collect(),
+            history: (0..MIXER_TRACKS).map(|_| History::new()).collect(),
+            clicks: History::new(),
         };
         (
             engine,
@@ -578,10 +658,11 @@ impl Engine {
     }
 
     fn push_midi_note(&mut self, key: u8, velocity: u8) {
+        let late = f64::from(self.output_latency) + self.latency() as f64;
         let _ = self.events.push(EngineEvent::MidiNote {
             key,
             velocity,
-            steps: self.position,
+            steps: (self.position - late * self.steps_per_sample()).max(0.0),
             playing: self.playing,
         });
     }
@@ -649,6 +730,9 @@ impl Engine {
     ///
     /// `lower` holds the buses of the tracks before this one (already mixed), where a
     /// slot's sidechain key is read from.
+    ///
+    /// A plugin slot with latency delays the signal by the same amount however it is
+    /// mixed, so switching it does not move the track in time.
     fn run_chain(
         &mut self,
         track: usize,
@@ -659,28 +743,54 @@ impl Engine {
         let plan = &self.plan.mixer.tracks[track];
         let frames = left.len().min(right.len()).min(MAX_BLOCK);
         let max_step = 1.0 / (WET_RAMP_SECONDS * self.sample_rate).max(1.0);
+        // How late the signal is at the slot being run.
+        let mut late = self.alignment.input[track];
         for slot in 0..FX_SLOTS {
             if !plan.plugins[slot] && plan.effects[slot].is_none() {
                 continue;
             }
             let (from, target) = (self.wet[track][slot], plan.wet[slot]);
+            let mut plugin = None;
+            if plan.plugins[slot] {
+                let key = track * FX_SLOTS + slot;
+                plugin = self
+                    .fx_plugins
+                    .iter_mut()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, p)| p);
+            }
+            let latency = plugin.as_ref().map_or(0, |p| p.latency());
+            late += latency;
             if from == 0.0 && target == 0.0 {
+                if let Some(p) = plugin {
+                    p.delay_dry(&mut left[..frames], &mut right[..frames]);
+                }
                 continue;
             }
             let blend = from < 1.0 || target < 1.0;
-            if blend {
-                self.dry[0][..frames].copy_from_slice(&left[..frames]);
-                self.dry[1][..frames].copy_from_slice(&right[..frames]);
-            }
-            if plan.plugins[slot] {
-                let key = track * FX_SLOTS + slot;
-                if let Some((_, p)) = self.fx_plugins.iter_mut().find(|(k, _)| *k == key) {
-                    p.process_effect(left, right);
+            if blend || latency > 0 {
+                let [dl, dr] = &mut self.dry;
+                let (dl, dr) = (&mut dl[..frames], &mut dr[..frames]);
+                dl.copy_from_slice(&left[..frames]);
+                dr.copy_from_slice(&right[..frames]);
+                if let Some(p) = &mut plugin {
+                    p.delay_dry(dl, dr);
                 }
+            }
+            if let Some(p) = plugin {
+                p.process_effect(left, right);
             } else if let (Some(u), Some(p)) = (&mut self.fx[track][slot], &plan.effects[slot])
                 && u.params().same_kind(p)
             {
-                if let Some([kl, kr]) = plan.keys[slot].and_then(|k| lower.get(usize::from(k))) {
+                let key = plan.keys[slot].map(usize::from);
+                let key_delay = key.map_or(0, |k| late.saturating_sub(self.alignment.output[k]));
+                if let (Some(k), 1..) = (key, key_delay) {
+                    let history = &self.history[k];
+                    for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
+                        let (kl, kr) = history.read(frames, i, key_delay);
+                        (*l, *r) = u.process_keyed(*l, *r, kl, kr);
+                    }
+                } else if let Some([kl, kr]) = key.and_then(|k| lower.get(k)) {
                     let frames = left.iter_mut().zip(right.iter_mut()).zip(kl.iter().zip(kr));
                     for ((l, r), (kl, kr)) in frames {
                         (*l, *r) = u.process_keyed(*l, *r, *kl, *kr);
@@ -709,6 +819,63 @@ impl Engine {
         self.playing
     }
 
+    /// Whether the transport started since the last call. It starts with the first frame
+    /// of the [`Engine::process`] call before this one.
+    pub fn take_started(&mut self) -> bool {
+        std::mem::take(&mut self.started)
+    }
+
+    /// How many frames late the output is because of the plugins' latency.
+    pub fn latency(&self) -> usize {
+        self.alignment.output[0]
+    }
+
+    /// Sets how many frames pass between rendering a block and hearing it, so live MIDI
+    /// notes are reported where the player heard them.
+    pub fn set_output_latency(&mut self, frames: u32) {
+        self.output_latency = frames;
+    }
+
+    fn steps_per_sample(&self) -> f64 {
+        f64::from(self.plan.bpm.max(1.0)) / 60.0 * 4.0 / f64::from(self.sample_rate.max(1.0))
+    }
+
+    /// Works out the delays for the current plan and plugins.
+    fn align(&mut self) {
+        let mut instruments = [0; MIXER_TRACKS];
+        for ch in &self.plan.channels {
+            if let PlanVoice::Plugin(id) = ch.voice
+                && let Some((_, p)) = self.plugins.iter().find(|(c, _)| *c == id)
+            {
+                let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
+                instruments[t] = instruments[t].max(p.latency());
+            }
+        }
+        let mut slots = [0; MIXER_TRACKS * FX_SLOTS];
+        for (key, p) in &self.fx_plugins {
+            let (track, slot) = (key / FX_SLOTS, key % FX_SLOTS);
+            if track < MIXER_TRACKS && self.plan.mixer.tracks[track].plugins[slot] {
+                slots[*key] = p.latency();
+            }
+        }
+        self.alignment = Alignment::new(&self.plan.mixer, instruments, &slots);
+        if self.alignment.any() {
+            self.delaying = MAX_LATENCY + MAX_BLOCK;
+        }
+    }
+
+    /// Where the song is, for plugins.
+    fn transport(&self) -> Transport {
+        let local = self.position % f64::from(self.plan.length.max(1));
+        Transport {
+            playing: self.playing && self.count_in.is_none(),
+            tempo: f64::from(self.plan.bpm.max(1.0)),
+            beats_per_bar: self.plan.beats_per_bar.max(1),
+            beat_unit: 16 / self.plan.steps_per_beat.clamp(1, 16),
+            beats: (f64::from(self.plan.origin) + local) / 4.0,
+        }
+    }
+
     /// Starts the transport `at` steps into the plan.
     fn start(&mut self, at: f64) {
         let at = at.max(0.0);
@@ -718,7 +885,8 @@ impl Engine {
         self.next_trigger = self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
         self.next_tick = (at * f64::from(TICKS_PER_STEP)).ceil() as u64;
         self.seek_notes();
-        self.catch_up = at > 0.0;
+        self.catch_up = [at > 0.0; MAX_CHANNELS];
+        self.started = true;
         let count = std::mem::take(&mut self.pending_count_in);
         self.count_in = (count > 0).then_some((f64::from(count), 0.0));
     }
@@ -730,29 +898,121 @@ impl Engine {
             / (f64::from(self.plan.bpm.max(1.0)) * f64::from(TICKS_PER_STEP))
     }
 
-    /// Starts the audio clips that began before the start position, from the matching
-    /// point of their file, on `frame`.
+    /// Starts the audio clips that are already under way on the channels marked in
+    /// `catch_up`, from the matching point of their file, on `frame`.
     fn catch_up_clips(&mut self, frame: u32) {
         let samples_per_tick = self.samples_per_tick();
-        let now = self.position * f64::from(TICKS_PER_STEP);
+        let now = self.local_tick();
         for (c, ch) in self.plan.channels.iter().enumerate() {
-            if ch.clips.is_empty() {
+            if !std::mem::take(&mut self.catch_up[c.min(MAX_CHANNELS - 1)]) {
                 continue;
             }
-            for (k, n) in ch.notes.iter().enumerate() {
+            if let Some(k) = clip_at(ch, now)
+                && self.triggers.len() < self.triggers.capacity()
+            {
+                let n = ch.notes[k];
                 let (start, end) = (f64::from(n.start), f64::from(n.start + n.length));
-                if start < now && end > now && self.triggers.len() < self.triggers.capacity() {
-                    self.triggers.push(Trigger {
-                        frame,
-                        channel: c as u16,
-                        key: n.key,
-                        velocity: n.velocity,
-                        gate: ((end - now) * samples_per_tick) as u32,
-                        note: k as u32,
-                        offset: ((now - start) * samples_per_tick) as u32,
-                    });
-                }
+                self.triggers.push(Trigger {
+                    frame,
+                    channel: c as u16,
+                    key: n.key,
+                    velocity: n.velocity,
+                    gate: ((end - now) * samples_per_tick) as u32,
+                    note: k as u32,
+                    offset: ((now - start) * samples_per_tick) as u32,
+                });
             }
+        }
+        self.catch_up = [false; MAX_CHANNELS];
+    }
+
+    /// Position inside the current pass of the plan, in ticks.
+    fn local_tick(&self) -> f64 {
+        (self.position * f64::from(TICKS_PER_STEP)) % self.length_ticks() as f64
+    }
+
+    /// After a swap from `old`, played up to step `at` of its current pass, moves the
+    /// transport to the same place of the song in the new plan. Returns `false` if the new
+    /// plan does not cover it (a loop region elsewhere): the transport goes to its start.
+    fn follow_song(&mut self, old: &RenderPlan, at: f64) -> bool {
+        if old.length == self.plan.length && old.origin == self.plan.origin {
+            return true;
+        }
+        let song = f64::from(old.origin) + at;
+        let from = f64::from(self.plan.origin);
+        let covered = old.origin == self.plan.origin
+            || (from..from + f64::from(self.plan.length.max(1))).contains(&song);
+        if !covered {
+            (self.position, self.next_step, self.next_tick) = (0.0, 0, 0);
+            return false;
+        }
+        // Whole steps, so the triggers still to come keep their distance.
+        let passes = (self.position - at).round() as i64;
+        let back = passes + i64::from(self.plan.origin) - i64::from(old.origin);
+        self.position = (self.position - back as f64).max(0.0);
+        self.next_step = self.next_step.saturating_add_signed(-back);
+        self.next_tick = self
+            .next_tick
+            .saturating_add_signed(-back * i64::from(TICKS_PER_STEP));
+        true
+    }
+
+    /// Matches the audio clips sounding under the `old` plan at tick `was_at` with the
+    /// current plan: their voices follow them to their new channels, and those that ended,
+    /// began or changed are stopped or marked in `catch_up`.
+    fn keep_clips(&mut self, old: &RenderPlan, was_at: f64, jumped: bool) {
+        let now = self.local_tick();
+        let same_tempo = old.bpm == self.plan.bpm && !jumped;
+        let mut was: [Option<Sounding>; MAX_CHANNELS] =
+            std::array::from_fn(|i| Sounding::at(old, i, was_at));
+        let mut had_clips: [bool; MAX_CHANNELS] =
+            std::array::from_fn(|i| old.channels.get(i).is_some_and(|c| !c.clips.is_empty()));
+        let mut kept = [false; MAX_CHANNELS];
+        for i in 0..self.plan.channels.len().min(MAX_CHANNELS) {
+            let Some(is) = Sounding::at(&self.plan, i, now) else {
+                continue;
+            };
+            let from = (0..MAX_CHANNELS)
+                .find(|&k| !kept[k] && was[k].as_ref().is_some_and(|w| w.same_audio(&is)));
+            if let Some(from) = from {
+                self.voices.swap(from, i);
+                was.swap(from, i);
+                had_clips.swap(from, i);
+                kept[i] = true;
+            }
+            let unchanged = same_tempo && was[i].as_ref().is_some_and(|w| w.same_shape(&is));
+            self.catch_up[i] = !(kept[i] && unchanged);
+        }
+        for (i, voice) in self.voices.iter_mut().enumerate() {
+            if had_clips[i]
+                && !kept[i]
+                && let Voice::Sampler(s) = voice
+            {
+                s.stop();
+            }
+        }
+    }
+
+    /// Swaps the plan, keeping the transport at the same place of the song and audio
+    /// clips running: one the new plan does not change plays on, and any other starts,
+    /// moves or stops as the new plan says.
+    fn set_plan(&mut self, plan: Box<RenderPlan>) {
+        let old = std::mem::replace(&mut self.plan, plan);
+        let was_at = self.position % f64::from(old.length.max(1));
+        let jumped = !self.follow_song(&old, was_at);
+        self.next_trigger = self.next_step as f64 + swing_offset(self.next_step, self.plan.swing);
+        self.level_new_slots(&old.mixer);
+        self.apply_mixer_params();
+        if self.playing {
+            self.keep_clips(&old, was_at * f64::from(TICKS_PER_STEP), jumped);
+        }
+        for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
+            voice.match_kind(&ch.voice, self.sample_rate);
+        }
+        self.seek_notes();
+        // Cannot fail: the caller checked `is_full` and we are the only producer.
+        if let Err(rtrb::PushError::Full(old)) = self.garbage.push(Garbage::Plan(old)) {
+            std::mem::forget(old);
         }
     }
 
@@ -805,19 +1065,7 @@ impl Engine {
                     }
                 }
                 EngineCommand::SetMetronome(on) => self.metronome = on,
-                EngineCommand::SetPlan(plan) => {
-                    let old = std::mem::replace(&mut self.plan, plan);
-                    self.level_new_slots(&old.mixer);
-                    // Cannot fail: we checked `is_full` above and we are the only producer.
-                    if let Err(rtrb::PushError::Full(old)) = self.garbage.push(Garbage::Plan(old)) {
-                        std::mem::forget(old);
-                    }
-                    self.apply_mixer_params();
-                    for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
-                        voice.match_kind(&ch.voice, self.sample_rate);
-                    }
-                    self.seek_notes();
-                }
+                EngineCommand::SetPlan(plan) => self.set_plan(plan),
                 EngineCommand::Audition {
                     channel,
                     key,
@@ -887,8 +1135,9 @@ impl Engine {
             .samples_per_step
             .saturating_sub(self.samples_per_step / 8);
         let idx = (step % len) as usize;
-        if self.metronome && step.is_multiple_of(4) {
-            let beat = step / 4;
+        let per_beat = u64::from(self.plan.steps_per_beat.max(1));
+        if self.metronome && step.is_multiple_of(per_beat) {
+            let beat = step / per_beat;
             let accent = beat.is_multiple_of(u64::from(self.plan.beats_per_bar.max(1)));
             if self.triggers.len() < self.triggers.capacity() {
                 self.triggers.push(Trigger {
@@ -981,10 +1230,10 @@ impl Engine {
     /// Renders one block into `left` and `right` (equal lengths). Real-time safe.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.handle_commands();
+        self.align();
         self.handle_midi();
         let frames = left.len().min(right.len());
-        let steps_per_sample =
-            f64::from(self.plan.bpm.max(1.0)) / 60.0 * 4.0 / f64::from(self.sample_rate.max(1.0));
+        let steps_per_sample = self.steps_per_sample();
         self.samples_per_step = (1.0 / steps_per_sample.max(1e-9)).min(f64::from(u32::MAX)) as u32;
         let mut peaks = [[0.0f32; 2]; MIXER_TRACKS];
         let mut start = 0;
@@ -1053,6 +1302,7 @@ impl Engine {
     /// them: built-in voices get [`Trigger`]s, plugin voices get their events directly.
     fn schedule_block(&mut self, frames: usize, steps_per_sample: f64) {
         self.triggers.clear();
+        let per_beat = u64::from(self.plan.steps_per_beat.max(1));
         for i in 0..frames {
             if !self.playing {
                 break;
@@ -1060,8 +1310,9 @@ impl Engine {
             let frame = i as u32;
             if let Some((len, at)) = self.count_in {
                 // One click per beat; the plan does not move yet.
-                if at.fract() < steps_per_sample && (at as u64).is_multiple_of(4) && at < len {
-                    let beat = at as u64 / 4;
+                if at.fract() < steps_per_sample && (at as u64).is_multiple_of(per_beat) && at < len
+                {
+                    let beat = at as u64 / per_beat;
                     let accent = beat.is_multiple_of(u64::from(self.plan.beats_per_bar.max(1)));
                     if self.triggers.len() < self.triggers.capacity() {
                         self.triggers.push(Trigger {
@@ -1079,7 +1330,7 @@ impl Engine {
                 self.count_in = (at < len).then_some((len, at));
                 continue;
             }
-            if std::mem::take(&mut self.catch_up) {
+            if self.catch_up.contains(&true) {
                 self.catch_up_clips(frame);
             }
             while self.playing && self.position >= self.next_trigger {
@@ -1115,6 +1366,13 @@ impl Engine {
         if self.playing && !(self.plan.automation.is_empty() && self.plan.params.is_empty()) {
             self.apply_automation();
         }
+        let transport = self.transport();
+        for p in self.plugins.iter_mut().map(|(_, p)| p) {
+            p.set_transport(&transport);
+        }
+        for p in self.fx_plugins.iter_mut().map(|(_, p)| p) {
+            p.set_transport(&transport);
+        }
         self.schedule_block(frames, steps_per_sample);
         for (_, p) in &mut self.plugins {
             p.render(frames);
@@ -1125,11 +1383,21 @@ impl Engine {
         });
         // Taken out of `self` (no allocation) so the chains can borrow the engine.
         let mut bus = std::mem::take(&mut self.bus);
-        for [l, r] in &mut bus {
-            l[..frames].fill(0.0);
-            r[..frames].fill(0.0);
+        let mut ahead = std::mem::take(&mut self.ahead);
+        let delaying = self.delaying > 0;
+        self.delaying = self.delaying.saturating_sub(frames);
+        let align = self.alignment;
+        for ([l, r], ahead) in bus.iter_mut().zip(&mut ahead) {
+            let (l, r) = (&mut l[..frames], &mut r[..frames]);
+            if delaying {
+                ahead.take(l, r);
+            } else {
+                l.fill(0.0);
+                r.fill(0.0);
+            }
         }
-        let mut heard = [false; MIXER_TRACKS];
+        // With delays in use, any track may still have signal waiting.
+        let mut heard = [delaying; MIXER_TRACKS];
         let mut next = 0;
         let samples_per_tick = self.samples_per_tick();
         // `i` indexes the triggers, the plugin outputs and every bus at once.
@@ -1164,21 +1432,22 @@ impl Engine {
                 next += 1;
             }
             for (voice, ch) in self.voices.iter_mut().zip(&self.plan.channels) {
-                let (vl, vr) = if let PlanVoice::Plugin(id) = ch.voice {
+                let ((vl, vr), late) = if let PlanVoice::Plugin(id) = ch.voice {
                     self.plugins
                         .iter()
                         .find(|(c, _)| *c == id)
-                        .map_or((0.0, 0.0), |(_, p)| p.frame(i))
+                        .map_or(((0.0, 0.0), 0), |(_, p)| (p.frame(i), p.latency()))
                 } else {
-                    voice.next_frame()
+                    (voice.next_frame(), 0)
                 };
                 if vl == 0.0 && vr == 0.0 {
                     continue;
                 }
                 let t = usize::from(ch.insert).min(MIXER_TRACKS - 1);
                 heard[t] = true;
-                bus[t][0][i] += vl * ch.gain_l;
-                bus[t][1][i] += vr * ch.gain_r;
+                let delay = align.input[t].saturating_sub(late);
+                let v = (vl * ch.gain_l, vr * ch.gain_r);
+                ahead[t].add(&mut bus[t], frames, i, delay, v);
             }
         }
         // Inserts in order: sends and sidechain keys only reach forward, so every bus a
@@ -1193,24 +1462,45 @@ impl Engine {
             };
             let (il, ir) = (&mut il[..frames], &mut ir[..frames]);
             self.run_chain(t, il, ir, lower);
+            if delaying {
+                self.history[t].write(il, ir);
+            }
+            let late = align.output[t];
             let track = self.plan.mixer.tracks[t];
             let (gl, gr) = (track.gain_l, track.gain_r);
-            let [ml, mr] = &mut lower[0];
+            let delay = align.input[0].saturating_sub(late);
             for i in 0..frames {
                 let (ol, or) = (il[i] * gl, ir[i] * gr);
                 peaks[t][0] = peaks[t][0].max(ol.abs());
                 peaks[t][1] = peaks[t][1].max(or.abs());
-                ml[i] += ol;
-                mr[i] += or;
+                ahead[0].add(&mut lower[0], frames, i, delay, (ol, or));
             }
-            feed_sends(&track, t, il, ir, higher, &mut heard);
+            for (to, level) in track.sends.iter().flatten() {
+                let to = usize::from(*to);
+                let Some(bus) = to.checked_sub(t + 1).and_then(|j| higher.get_mut(j)) else {
+                    continue;
+                };
+                let (gl, gr) = (track.gain_l * level, track.gain_r * level);
+                if gl == 0.0 && gr == 0.0 {
+                    continue;
+                }
+                heard[to] = true;
+                let delay = align.input[to].saturating_sub(late);
+                for i in 0..frames {
+                    ahead[to].add(bus, frames, i, delay, (il[i] * gl, ir[i] * gr));
+                }
+            }
         }
         let [ml, mr] = &mut bus[0];
         let (ml, mr) = (&mut ml[..frames], &mut mr[..frames]);
         self.run_chain(0, ml, mr, &[]);
         let master = self.plan.mixer.tracks[0];
         for i in 0..frames {
-            let c = self.click.next_sample();
+            let mut c = self.click.next_sample();
+            if delaying {
+                self.clicks.write(&[c], &[c]);
+                c = self.clicks.read(1, 0, align.output[0]).0;
+            }
             let (pl, pr) = self.preview.next_frame();
             let (l, r) = self.limiter.process(
                 (ml[i] * master.gain_l + c + pl) * MASTER_GAIN,
@@ -1222,36 +1512,7 @@ impl Engine {
             right[i] = r;
         }
         self.bus = bus;
-    }
-}
-
-/// Adds insert `t`'s post-fader output (`left`/`right` times its gains and send levels)
-/// into the buses it sends to. `higher` holds the buses after `t`; a bus that receives
-/// signal is marked in `heard`.
-fn feed_sends(
-    track: &PlanTrack,
-    t: usize,
-    left: &[f32],
-    right: &[f32],
-    higher: &mut [[Vec<f32>; 2]],
-    heard: &mut [bool; MIXER_TRACKS],
-) {
-    for (to, level) in track.sends.iter().flatten() {
-        let to = usize::from(*to);
-        let Some([sl, sr]) = to.checked_sub(t + 1).and_then(|j| higher.get_mut(j)) else {
-            continue;
-        };
-        let (gl, gr) = (track.gain_l * level, track.gain_r * level);
-        if gl == 0.0 && gr == 0.0 {
-            continue;
-        }
-        heard[to] = true;
-        for (o, i) in sl.iter_mut().zip(left) {
-            *o += i * gl;
-        }
-        for (o, i) in sr.iter_mut().zip(right) {
-            *o += i * gr;
-        }
+        self.ahead = ahead;
     }
 }
 
@@ -1393,14 +1654,20 @@ fn render_with(
         let _ = handle.send(cmd);
     }
     let _ = handle.send(EngineCommand::SetPlan(Box::new(plan)));
+    // Take the plan before the start, to know how late the plugins make the output: that
+    // much is rendered on top and cut from the front.
+    engine.process(&mut [], &mut []);
+    let late = engine.latency();
     let _ = handle.send(EngineCommand::Play);
-    let mut left = vec![0.0; frames];
-    let mut right = vec![0.0; frames];
+    let mut left = vec![0.0; frames + late];
+    let mut right = vec![0.0; frames + late];
     let block = block.max(1);
     let _ftz = crate::DenormalGuard::new();
     for (l, r) in left.chunks_mut(block).zip(right.chunks_mut(block)) {
         engine.process(l, r);
         handle.drain_events(|_| {});
     }
+    left.drain(..late);
+    right.drain(..late);
     (left, right)
 }

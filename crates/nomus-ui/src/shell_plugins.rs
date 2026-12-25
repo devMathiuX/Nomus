@@ -108,11 +108,31 @@ pub trait PluginBackend {
     /// Main-thread housekeeping for every instance (timers, callbacks, closed
     /// windows). Returns how soon it wants to run again, if at all.
     fn tick(&mut self) -> Option<std::time::Duration>;
+    /// Instances that asked to be activated again since the last call (their latency
+    /// changed, for example).
+    fn restart_requests(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// Takes back a voice the engine retired and activates its instance again, keeping
+    /// its tag, settings and open editor.
+    fn reactivate(&mut self, voice: PluginVoice, sample_rate: f32) -> Result<PluginVoice, String> {
+        let _ = sample_rate;
+        self.retire(voice);
+        Err("cannot be restarted".to_owned())
+    }
     /// The automatable parameters of instance `tag`.
     fn params(&mut self, tag: u64) -> Vec<ParamListing> {
         let _ = tag;
         Vec::new()
     }
+}
+
+/// Whose plugin was removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Removed {
+    Channel(ChannelId),
+    /// An effect, by [`nomus_core::SlotSettings::uid`].
+    Effect(u32),
 }
 
 /// Plugin state owned by the shell.
@@ -138,8 +158,22 @@ pub(super) struct PluginState {
     /// State of each running instance (by tag) when it started or was last saved, to
     /// notice changes made in its own editor, which are not edits in the history.
     saved_states: HashMap<u64, Option<Vec<u8>>>,
+    /// Instances (by tag) taken out of the engine to be activated again.
+    restarting: HashSet<u64>,
+    /// Last state of instruments and effects taken out of the project, by channel or slot
+    /// uid and plugin id: undoing the removal brings them back as they were.
+    removed: HashMap<(Removed, String), Vec<u8>>,
     /// Whether the browser shows plugins instead of samples.
     pub(super) showing: bool,
+}
+
+impl PluginState {
+    /// Keeps the state instance `tag` has now, for when its removal is undone.
+    fn keep_removed(&mut self, owner: Removed, id: String, tag: u64) {
+        if let Some(state) = self.backend.as_mut().and_then(|b| b.save_state(tag)) {
+            self.removed.insert((owner, id), state);
+        }
+    }
 }
 
 impl std::fmt::Debug for PluginState {
@@ -422,7 +456,9 @@ impl Shell {
             .map(|(ch, _)| *ch)
             .collect();
         for ch in stale {
-            self.plugins.installed.remove(&ch);
+            if let Some((id, tag)) = self.plugins.installed.remove(&ch) {
+                self.plugins.keep_removed(Removed::Channel(ch), id, tag);
+            }
             self.send(EngineCommand::SetPlugin {
                 channel: ch,
                 voice: None,
@@ -433,17 +469,24 @@ impl Shell {
         };
         let mut started = Vec::new();
         let mut errors = Vec::new();
-        for (ch, (id, state)) in wanted {
+        for (ch, (id, mut state)) in wanted {
             if self.plugins.installed.contains_key(&ch)
                 || self.plugins.failed.contains(&(ch, id.clone()))
             {
                 continue;
             }
+            let removed = (Removed::Channel(ch), id.clone());
+            if let Some(last) = self.plugins.removed.remove(&removed) {
+                state = Some(last);
+            }
             match backend.instantiate(&id, state.as_deref(), sample_rate) {
                 Ok(voice) => started.push((ch, id, voice)),
                 Err(e) => {
                     tracing::warn!(plugin = %id, error = %e, "plugin failed to start");
-                    errors.push(format!("Could not start plugin {id}: {e}"));
+                    errors.push(crate::i18n::tr_with(
+                        "Could not start plugin {}: {}",
+                        &[&id, &e],
+                    ));
                     self.plugins.failed.insert((ch, id));
                 }
             }
@@ -479,6 +522,10 @@ impl Shell {
             });
         }
         self.plugins.param_names.clear();
+        // Nothing of these means the same in another project.
+        self.plugins.removed.clear();
+        self.plugins.failed.clear();
+        self.plugins.fx_failed.clear();
     }
 
     /// Moves running effect plugins to the slots their effects moved to, so reordering a
@@ -532,7 +579,12 @@ impl Shell {
             .map(|(key, _)| *key)
             .collect();
         for (track, slot) in stale {
-            self.plugins.fx_installed.remove(&(track, slot));
+            if let Some(i) = self.plugins.fx_installed.remove(&(track, slot))
+                && i.uid != 0
+            {
+                self.plugins
+                    .keep_removed(Removed::Effect(i.uid), i.id, i.tag);
+            }
             self.send(EngineCommand::SetFxPlugin {
                 track: usize::from(track),
                 slot,
@@ -544,17 +596,25 @@ impl Shell {
         };
         let mut started = Vec::new();
         let mut errors = Vec::new();
-        for (key, SlotPlugin { id, uid, state }) in wanted {
+        for (key, wanted) in wanted {
+            let SlotPlugin { id, uid, mut state } = wanted;
             if self.plugins.fx_installed.contains_key(&key)
                 || self.plugins.fx_failed.contains(&(key, id.clone()))
             {
                 continue;
             }
+            let removed = (Removed::Effect(uid), id.clone());
+            if let Some(last) = self.plugins.removed.remove(&removed) {
+                state = Some(last);
+            }
             match backend.instantiate(&id, state.as_deref(), sample_rate) {
                 Ok(voice) => started.push((key, id, uid, voice)),
                 Err(e) => {
                     tracing::warn!(plugin = %id, error = %e, "effect plugin failed to start");
-                    errors.push(format!("Could not start plugin {id}: {e}"));
+                    errors.push(crate::i18n::tr_with(
+                        "Could not start plugin {}: {}",
+                        &[&id, &e],
+                    ));
                     self.plugins.fx_failed.insert((key, id));
                 }
             }
@@ -600,7 +660,36 @@ impl Shell {
 
     /// Runs plugin housekeeping; see [`PluginBackend::tick`].
     pub(super) fn tick_plugins(&mut self) -> Option<std::time::Duration> {
-        self.plugins.backend.as_mut()?.tick()
+        let backend = self.plugins.backend.as_mut()?;
+        let wait = backend.tick();
+        for tag in backend.restart_requests() {
+            // Its voice comes back through `retire_plugins`, which starts it again.
+            if self.plugins.restarting.insert(tag) {
+                self.install_plugin(tag, None);
+            }
+        }
+        wait
+    }
+
+    /// Gives the engine the `voice` of instance `tag` (or takes it away) wherever the
+    /// project uses that instance. Returns `voice` if it does not any more.
+    fn install_plugin(&mut self, tag: u64, voice: Option<PluginVoice>) -> Option<PluginVoice> {
+        let channel = self.plugins.installed.iter().find(|(_, i)| i.1 == tag);
+        let slot = self.plugins.fx_installed.iter().find(|(_, i)| i.tag == tag);
+        let cmd = match (channel, slot) {
+            (Some((&channel, _)), _) => EngineCommand::SetPlugin {
+                channel,
+                voice: voice.map(Box::new),
+            },
+            (None, Some((&(track, slot), _))) => EngineCommand::SetFxPlugin {
+                track: usize::from(track),
+                slot,
+                voice: voice.map(Box::new),
+            },
+            (None, None) => return voice,
+        };
+        self.send(cmd);
+        None
     }
 
     /// Editor controls for the plugin channel `channel`, shown in its instrument window.
@@ -623,7 +712,10 @@ impl Shell {
         if backend.editor_open(tag) {
             backend.close_editor(tag);
         } else if let Err(e) = backend.open_editor(tag, title) {
-            self.notify(format!("Could not open the plugin editor: {e}"), true);
+            self.notify(
+                crate::i18n::tr_with("Could not open the plugin editor: {}", &[&e]),
+                true,
+            );
             return false;
         }
         true
@@ -648,23 +740,28 @@ impl Shell {
     fn editor_controls(&mut self, ui: &mut Ui, tag: Option<u64>, title: &str, owner: PluginOwner) {
         let p = self.palette;
         let (Some(tag), Some(backend)) = (tag, self.plugins.backend.as_mut()) else {
-            ui.label(RichText::new("Plugin not running.").color(p.state_warn));
+            ui.label(RichText::new(crate::i18n::tr("Plugin not running.")).color(p.state_warn));
             return;
         };
         let mut error = None;
         if !backend.has_editor(tag) {
             ui.label(
-                RichText::new("This plugin's editor cannot be shown in its own window yet.")
-                    .color(p.text_muted),
+                RichText::new(crate::i18n::tr(
+                    "This plugin's editor cannot be shown in its own window yet.",
+                ))
+                .color(p.text_muted),
             );
         } else if backend.editor_open(tag) {
-            if ui.button("Close editor").clicked() {
+            if ui.button(crate::i18n::tr("Close editor")).clicked() {
                 backend.close_editor(tag);
             }
-        } else if ui.button("Open editor").clicked()
+        } else if ui.button(crate::i18n::tr("Open editor")).clicked()
             && let Err(e) = backend.open_editor(tag, title)
         {
-            error = Some(format!("Could not open the plugin editor: {e}"));
+            error = Some(crate::i18n::tr_with(
+                "Could not open the plugin editor: {}",
+                &[&e],
+            ));
         }
         if let Some(e) = error {
             self.notify(e, true);
@@ -725,10 +822,25 @@ impl Shell {
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
-        let retired = engine.take_retired_plugins();
-        if let Some(backend) = self.plugins.backend.as_mut() {
-            for voice in retired {
+        let sample_rate = engine.sample_rate();
+        for voice in engine.take_retired_plugins() {
+            let tag = voice.tag();
+            let restart = self.plugins.restarting.remove(&tag) && self.plugin_tags().contains(&tag);
+            let Some(backend) = self.plugins.backend.as_mut() else {
+                return;
+            };
+            if !restart {
                 backend.retire(voice);
+                continue;
+            }
+            match backend.reactivate(voice, sample_rate) {
+                Ok(voice) => {
+                    self.install_plugin(tag, Some(voice));
+                }
+                Err(e) => self.notify(
+                    crate::i18n::tr_with("Could not restart a plugin: {}", &[&e]),
+                    true,
+                ),
             }
         }
     }

@@ -63,6 +63,30 @@ All notable changes to this project are documented here. The format follows
   the song position marker.
 - Work recovered after a crash is also offered when Nomus is started by opening a project
   file, and stays available until it is restored or discarded.
+- Recorded takes land where you sang them: the delay of the audio device is measured and
+  taken out, with or without the count-in, and the song waits until the input is awake.
+- Plugins that need time to work (such as pitch correction) no longer make their track
+  late: everything else waits for them, in playback and in exports.
+- A microphone on input 1 of a two-input interface is heard on both sides, not only on the
+  left.
+- Editing the Playlist while the song plays no longer cuts the audio clips that are
+  sounding.
+- If the audio device is unplugged or the default output changes, Nomus goes on through
+  the new one. A take that loses its input keeps what was recorded.
+- Plugins receive the project's tempo, time signature and song position; they always got
+  120 BPM.
+- Undoing the removal of a plugin brings back its last settings, and plugins that ask to
+  be restarted are.
+- Bars of 6/8, 7/8 and 12/8 have their right length (they lasted twice as long), and the
+  metronome counts eighths in them.
+- Dragging one of several selected clips moves them all.
+- Audio files and takes of up to 30 minutes load whole (the limit was 10), and a damaged
+  or cut-off file plays what can be read.
+- Projects with large plugin settings can always be opened again after saving, up to
+  512 MiB (saving over the limit now warns and keeps the previous file).
+- Files that were missing are looked for again when a project opens.
+- Messages, menus, the export window, shortcuts and updates are shown in Spanish when
+  that is the chosen language.
 
 ## [0.4.0] - 2026-12-19
 

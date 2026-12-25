@@ -366,7 +366,7 @@ fn synth_editor(ui: &mut Ui, p: &crate::theme::Palette, params: SynthParams) -> 
                         .range(-3..=3)
                         .prefix("oct "),
                 )
-                .on_hover_text("Octave")
+                .on_hover_text(crate::i18n::tr("Octave"))
                 .changed();
             osc.octave = octave as i8;
             if wave_changed || oct_changed {

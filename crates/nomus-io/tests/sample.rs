@@ -89,3 +89,17 @@ fn audio_extension_filter() {
     assert!(!is_audio_file(Path::new("x.nomus")));
     assert!(!is_audio_file(Path::new("noext")));
 }
+
+/// A copy or download that stopped half way still plays what is there.
+#[test]
+fn cut_off_file_keeps_what_decodes() {
+    let dir = temp_dir("cut");
+    let path = dir.join("c.wav");
+    let frames: Vec<Vec<f32>> = (0..48_000).map(|_| vec![0.5, 0.5]).collect();
+    write_wav(&path, 2, 48_000, &frames);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..=bytes.len() / 2]).unwrap();
+    let s = load_sample(&path, 48_000).unwrap();
+    assert!((20_000..=24_000).contains(&s.len()), "{}", s.len());
+    std::fs::remove_dir_all(dir).ok();
+}

@@ -413,6 +413,10 @@ pub struct RenderPlan {
     pub length: u16,
     /// Beats per bar (time-signature numerator), for the metronome accent.
     pub beats_per_bar: u8,
+    /// Steps in one beat: 4 for x/4, 2 for x/8.
+    pub steps_per_beat: u8,
+    /// Song step where the plan starts (`0` for a pattern).
+    pub origin: u32,
     /// Channels in rack order (at most [`MAX_CHANNELS`]).
     pub channels: Vec<PlanChannel>,
     /// Mixer inserts, master and limiter.
@@ -516,6 +520,8 @@ impl Default for RenderPlan {
             swing: 0.0,
             length: 16,
             beats_per_bar: 4,
+            steps_per_beat: 4,
+            origin: 0,
             channels: Vec::new(),
             mixer: PlanMixer::default(),
             automation: Vec::new(),
@@ -659,6 +665,8 @@ impl RenderPlan {
             swing: project.swing,
             length: pat.length,
             beats_per_bar: project.time_signature.numerator.max(1),
+            steps_per_beat: project.time_signature.steps_per_beat() as u8,
+            origin: 0,
             channels,
             mixer: plan_mixer(project),
             automation: Vec::new(),
@@ -884,6 +892,8 @@ impl RenderPlan {
             swing: project.swing,
             length: len as u16,
             beats_per_bar: project.time_signature.numerator.max(1),
+            steps_per_beat: project.time_signature.steps_per_beat() as u8,
+            origin: from,
             channels,
             mixer: plan_mixer(project),
             automation: song_automation(project, tick(from), tick(to)),

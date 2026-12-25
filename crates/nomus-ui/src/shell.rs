@@ -113,25 +113,25 @@ enum MenuAction {
 fn channel_menu(ui: &mut Ui, project: &Project, ch: &nomus_core::Channel) -> Option<MenuAction> {
     let mut action =
         Shell::route_menu(ui, project, ch.insert, ch.id).map(|c| MenuAction::Edit(Box::new(c)));
-    if ui.button("Open in Piano Roll").clicked() {
+    if ui.button(crate::i18n::tr("Open in Piano Roll")).clicked() {
         action = Some(MenuAction::PianoRoll);
         ui.close();
     }
-    ui.menu_button("Automate", |ui| {
-        if ui.button("Volume").clicked() {
+    ui.menu_button(crate::i18n::tr("Automate"), |ui| {
+        if ui.button(crate::i18n::tr("Volume")).clicked() {
             action = Some(MenuAction::Automate(
                 nomus_core::AutomationTarget::ChannelVolume(ch.id),
             ));
             ui.close();
         }
-        if ui.button("Pan").clicked() {
+        if ui.button(crate::i18n::tr("Pan")).clicked() {
             action = Some(MenuAction::Automate(
                 nomus_core::AutomationTarget::ChannelPan(ch.id),
             ));
             ui.close();
         }
     });
-    if ui.button("Delete channel").clicked() {
+    if ui.button(crate::i18n::tr("Delete channel")).clicked() {
         action = Some(MenuAction::Edit(Box::new(Command::RemoveChannel {
             channel: ch.id,
             next_id: None,
@@ -568,8 +568,8 @@ impl Shell {
             self.stop_preview();
             self.send(EngineCommand::Stop);
         } else if self.is_recording_audio() {
-            // The input never opened: forget the take.
-            self.cancel_audio_take();
+            // The input is still opening: end the take before it starts.
+            self.stop_recording();
         } else if self.record.armed && self.song_mode {
             self.begin_audio_take();
         } else {
@@ -864,10 +864,12 @@ impl Shell {
             (beat * 4.0).max(0.0)
         };
         let steps = at.floor() as u64;
-        let per_bar = u64::from(self.project.time_signature.numerator.max(1)) * 4;
+        let time = self.project.time_signature;
+        let per_bar = u64::from(time.steps_per_bar());
+        let per_beat = u64::from(time.steps_per_beat());
         let bar = steps / per_bar + 1;
-        let beat_in_bar = (steps % per_bar) / 4 + 1;
-        let step = steps % 4 + 1;
+        let beat_in_bar = (steps % per_bar) / per_beat + 1;
+        let step = steps % per_bar % per_beat + 1;
         egui::Frame::new()
             .fill(p.bg_deep)
             .corner_radius(CornerRadius::same(6))
@@ -1497,7 +1499,7 @@ impl Shell {
                 );
                 ui.label("GPL-3.0-or-later. Fonts: Space Grotesk, JetBrains Mono (SIL OFL 1.1).");
                 ui.add_space(6.0);
-                if ui.button("Check for updates").clicked() {
+                if ui.button(crate::i18n::tr("Check for updates")).clicked() {
                     self.update_check_requested = true;
                 }
             });

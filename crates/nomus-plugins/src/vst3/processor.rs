@@ -10,7 +10,7 @@ use ::vst3::Steinberg::kResultOk;
 use ::vst3::{ComPtr, ComWrapper};
 
 use super::com::{EventList, ParamChanges};
-use crate::{MAX_BLOCK, NoteEvent, ParamChange};
+use crate::{MAX_BLOCK, NoteEvent, ParamChange, Transport};
 
 /// Events buffered per block.
 pub(crate) const MAX_EVENTS: usize = 512;
@@ -95,11 +95,7 @@ impl Vst3Processor {
         // SAFETY: an all-zero ProcessContext is a valid "nothing known" context.
         let mut context: ProcessContext = unsafe { std::mem::zeroed() };
         context.sampleRate = sample_rate;
-        context.tempo = 120.0;
-        context.timeSigNumerator = 4;
-        context.timeSigDenominator = 4;
-        context.state = (StatesAndFlags_::kTempoValid | StatesAndFlags_::kTimeSigValid) as u32;
-        Self {
+        let mut out = Self {
             processor,
             processing: false,
             inputs,
@@ -115,7 +111,29 @@ impl Vst3Processor {
             context,
             edits,
             feedback,
+        };
+        out.set_transport(&Transport::default());
+        out
+    }
+
+    /// Tells the plugin where the song is at the start of the next block.
+    pub fn set_transport(&mut self, t: &Transport) {
+        let c = &mut self.context;
+        c.tempo = t.tempo;
+        c.timeSigNumerator = i32::from(t.beats_per_bar.max(1));
+        c.timeSigDenominator = i32::from(t.beat_unit.max(1));
+        c.projectTimeSamples = (t.seconds() * c.sampleRate).round() as i64;
+        c.projectTimeMusic = t.beats;
+        c.barPositionMusic = t.bar().1;
+        let mut state = StatesAndFlags_::kTempoValid
+            | StatesAndFlags_::kTimeSigValid
+            | StatesAndFlags_::kProjectTimeMusicValid
+            | StatesAndFlags_::kBarPositionValid
+            | StatesAndFlags_::kContTimeValid;
+        if t.playing {
+            state |= StatesAndFlags_::kPlaying;
         }
+        c.state = state as u32;
     }
 
     /// Processes one stereo block in place, like [`crate::ClapProcessor::process_with`]:
@@ -216,7 +234,6 @@ impl Vst3Processor {
         // SAFETY: every pointer in `data` points at buffers and objects this struct owns
         // and keeps alive for the call.
         let result = unsafe { self.processor.process(&raw mut data) };
-        self.context.projectTimeSamples += n as i64;
         self.context.continousTimeSamples += n as i64;
         let feedback = &mut self.feedback;
         self.out_changes.for_each_last(|id, v| {

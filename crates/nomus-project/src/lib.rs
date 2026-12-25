@@ -29,7 +29,7 @@ pub const EXTENSION: &str = "nomus";
 pub const FORMAT_VERSION: u32 = 6;
 
 /// Upper bound on the size of a project file we are willing to parse (64 MiB).
-pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_FILE_BYTES: usize = 512 * 1024 * 1024;
 
 /// Errors while reading or writing a project.
 #[derive(Debug, Error)]
@@ -71,6 +71,8 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> ProjectError + '_ {
 /// leaves a truncated project.
 pub fn save(project: &Project, path: &Path) -> Result<(), ProjectError> {
     let text = to_string(project)?;
+    // Never replace a good file with one that could not be opened again.
+    check_size(text.len() as u64)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
@@ -82,12 +84,17 @@ pub fn save(project: &Project, path: &Path) -> Result<(), ProjectError> {
     std::fs::rename(&tmp, path).map_err(io_err(path))
 }
 
+fn check_size(bytes: u64) -> Result<(), ProjectError> {
+    if bytes > MAX_FILE_BYTES as u64 {
+        return Err(ProjectError::TooLarge);
+    }
+    Ok(())
+}
+
 /// Reads and validates a project from `path`.
 pub fn load(path: &Path) -> Result<Project, ProjectError> {
     let meta = std::fs::metadata(path).map_err(io_err(path))?;
-    if meta.len() > MAX_FILE_BYTES as u64 {
-        return Err(ProjectError::TooLarge);
-    }
+    check_size(meta.len())?;
     let text = std::fs::read_to_string(path).map_err(io_err(path))?;
     from_str(&text)
 }

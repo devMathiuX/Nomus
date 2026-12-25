@@ -513,3 +513,101 @@ fn cutting_an_automation_clip_keeps_its_curve() {
     let at = |tick: u32| curve.iter().find(|p| p.0 == tick).map(|p| p.1);
     assert!((at(96).unwrap() - 0.25 * 1.25).abs() < 1e-3);
 }
+
+/// Plays `plans` one after the other, `frames` frames each, without stopping.
+fn play_through(plans: Vec<RenderPlan>, frames: usize) -> Vec<f32> {
+    use nomus_engine::{Engine, EngineCommand};
+    let (mut engine, mut handle) = Engine::new(48_000.0);
+    let mut out = Vec::new();
+    for (i, plan) in plans.into_iter().enumerate() {
+        handle.send(EngineCommand::SetPlan(Box::new(plan))).unwrap();
+        if i == 0 {
+            handle.send(EngineCommand::Play).unwrap();
+        }
+        let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+        for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            engine.process(l, r);
+        }
+        out.extend(l);
+    }
+    out
+}
+
+#[test]
+fn editing_the_song_while_it_plays_keeps_its_audio_going() {
+    let tone = |step: f32| {
+        let s: Vec<f32> = (0..200_000)
+            .map(|i| (i as f32 * step).sin() * 0.3)
+            .collect();
+        Arc::new(SampleData {
+            left: s.clone(),
+            right: s,
+            sample_rate: 48_000,
+        })
+    };
+    let (voice, beat) = (tone(0.01), tone(0.013));
+    let audio = |track, start, length, path: &str| {
+        clip(
+            track,
+            start,
+            length,
+            ClipSource::Audio { path: path.into() },
+        )
+    };
+    let plan = |clips: Vec<Clip>| {
+        let mut p = project();
+        Command::SetClips(clips).apply(&mut p).unwrap();
+        RenderPlan::compile_song(&p, &|path| {
+            Some(if path == "voice" { &voice } else { &beat }.clone())
+        })
+    };
+    let worst = |a: &[f32], b: &[f32]| {
+        let d = a.iter().zip(b).map(|(x, y)| (x - y).abs());
+        d.fold(0.0f32, f32::max)
+    };
+    // Steps are 6000 frames; the edit comes after 5 of them.
+    let edit = 30_000;
+    let before = || plan(vec![audio(3, 0, 16, "voice")]);
+    let untouched = play_through(vec![before(), before()], edit);
+    assert!(untouched[edit..].iter().any(|s| s.abs() > 0.1));
+
+    // A new clip ahead of it in the list, that starts later: nothing changes yet.
+    let added = vec![audio(0, 12, 4, "beat"), audio(3, 0, 16, "voice")];
+    let out = play_through(vec![before(), plan(added)], edit);
+    assert!(
+        worst(&out, &untouched) < 0.02,
+        "{}",
+        worst(&out, &untouched)
+    );
+
+    // The song gets longer: playback stays where it was.
+    let longer = vec![audio(3, 0, 16, "voice"), audio(4, 20, 30, "beat")];
+    let out = play_through(vec![before(), plan(longer)], edit);
+    assert!(worst(&out, &untouched) < 0.02);
+
+    // Deleted while it sounds: silent, but for the fade.
+    let out = play_through(vec![before(), plan(vec![audio(0, 12, 4, "beat")])], edit);
+    assert!(out[edit + 64..].iter().all(|s| *s == 0.0));
+
+    // Dropped under the playhead: heard at once, from the matching point.
+    let late = vec![audio(3, 0, 16, "voice")];
+    let out = play_through(vec![plan(vec![audio(0, 12, 4, "beat")]), plan(late)], edit);
+    assert!(worst(&out[edit + 64..], &untouched[edit + 64..]) < 0.02);
+}
+
+#[test]
+fn moving_the_loop_while_playing_keeps_the_place_in_the_song() {
+    let with_loop = |region| {
+        let mut p = project();
+        let pat = p.patterns[0].id;
+        Command::SetClips(vec![clip(0, 0, 64, ClipSource::Pattern(pat))])
+            .apply(&mut p)
+            .unwrap();
+        p.playlist.loop_region = region;
+        RenderPlan::compile_song(&p, &|_| None)
+    };
+    // 10 steps in; a loop around the playhead (8..16) goes on at its third step.
+    let out = play_through(vec![with_loop(None), with_loop(Some((8, 16)))], 60_000);
+    let same = play_through(vec![with_loop(None), with_loop(None)], 60_000);
+    assert_eq!(out, same);
+}

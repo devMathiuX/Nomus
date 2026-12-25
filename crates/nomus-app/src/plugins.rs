@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nomus_plugins::vst3::{self, Vst3Plugin};
-use nomus_plugins::{HostedPlugin, ParamInfo, PluginEntry, PluginInfo, PluginKind};
+use nomus_plugins::{
+    HostedPlugin, ParamInfo, PluginEntry, PluginInfo, PluginKind, PluginProcessor,
+};
 use nomus_ui::{ParamListing, PluginBackend, PluginListing, PluginVoice};
 
 /// A running plugin instance of either format.
@@ -55,6 +57,41 @@ impl Instance {
         match self {
             Self::Clap(p) => p.tick(),
             Self::Vst3(p) => p.tick(),
+        }
+    }
+
+    /// Activates the instance and wraps its audio-thread half for the engine.
+    fn activate(&mut self, tag: u64, sample_rate: f32) -> Result<PluginVoice, String> {
+        let sample_rate = f64::from(sample_rate);
+        let processor: PluginProcessor = match self {
+            Self::Clap(p) => p.activate(sample_rate).map_err(|e| e.to_string())?.into(),
+            Self::Vst3(p) => p.activate(sample_rate).map_err(|e| e.to_string())?.into(),
+        };
+        let latency = match self {
+            Self::Clap(p) => p.latency(),
+            Self::Vst3(p) => p.latency(),
+        };
+        if latency > 0 {
+            tracing::info!(latency, "plugin with latency");
+        }
+        let params = self.params().into_iter().map(|p| (p.id, p.min, p.max));
+        Ok(PluginVoice::new(processor, tag)
+            .with_params(params)
+            .with_latency(latency))
+    }
+
+    fn deactivate(&mut self, processor: PluginProcessor) {
+        match (self, processor) {
+            (Self::Clap(p), processor) => p.deactivate(processor),
+            (Self::Vst3(p), PluginProcessor::Vst3(processor)) => p.deactivate(processor),
+            _ => {}
+        }
+    }
+
+    fn restart_requested(&self) -> bool {
+        match self {
+            Self::Clap(p) => p.restart_requested(),
+            Self::Vst3(p) => p.restart_requested(),
         }
     }
 
@@ -243,7 +280,7 @@ impl PluginBackend for ClapBackend {
             .cloned()
             .ok_or_else(|| "not installed".to_string())?;
         let tag = self.next_tag;
-        let (mut instance, voice) = if vst3::is_vst3_id(id) {
+        let mut instance = if vst3::is_vst3_id(id) {
             let module = self.module(&bundle)?;
             let mut plugin = Vst3Plugin::new(module, id).map_err(|e| e.to_string())?;
             if let Some(state) = state
@@ -252,10 +289,7 @@ impl PluginBackend for ClapBackend {
                 // Keep the plugin with its defaults rather than losing the channel.
                 tracing::warn!(plugin = %id, error = %e, "saved plugin state not restored");
             }
-            let processor = plugin
-                .activate(f64::from(sample_rate))
-                .map_err(|e| e.to_string())?;
-            (Instance::Vst3(plugin), PluginVoice::new(processor, tag))
+            Instance::Vst3(plugin)
         } else {
             let entry = self.entry(&bundle)?;
             let mut plugin = HostedPlugin::new(entry, id).map_err(|e| e.to_string())?;
@@ -265,14 +299,10 @@ impl PluginBackend for ClapBackend {
                 // Keep the plugin with its defaults rather than losing the channel.
                 tracing::warn!(plugin = %id, error = %e, "saved plugin state not restored");
             }
-            let processor = plugin
-                .activate(f64::from(sample_rate))
-                .map_err(|e| e.to_string())?;
-            (Instance::Clap(plugin), PluginVoice::new(processor, tag))
+            Instance::Clap(plugin)
         };
+        let voice = instance.activate(tag, sample_rate)?;
         self.next_tag += 1;
-        let params = instance.params().into_iter().map(|p| (p.id, p.min, p.max));
-        let voice = voice.with_params(params);
         self.instances.insert(tag, instance);
         Ok(voice)
     }
@@ -332,14 +362,27 @@ impl PluginBackend for ClapBackend {
     }
 
     fn retire(&mut self, voice: PluginVoice) {
-        let tag = voice.tag();
-        match (self.instances.remove(&tag), voice.into_processor()) {
-            (Some(Instance::Clap(mut p)), processor) => p.deactivate(processor),
-            (Some(Instance::Vst3(mut p)), nomus_plugins::PluginProcessor::Vst3(processor)) => {
-                p.deactivate(processor);
-            }
-            _ => {}
+        if let Some(mut instance) = self.instances.remove(&voice.tag()) {
+            instance.deactivate(voice.into_processor());
         }
+    }
+
+    fn restart_requests(&mut self) -> Vec<u64> {
+        self.instances
+            .iter()
+            .filter(|(_, i)| i.restart_requested())
+            .map(|(tag, _)| *tag)
+            .collect()
+    }
+
+    fn reactivate(&mut self, voice: PluginVoice, sample_rate: f32) -> Result<PluginVoice, String> {
+        let tag = voice.tag();
+        let instance = self
+            .instances
+            .get_mut(&tag)
+            .ok_or_else(|| "plugin not running".to_string())?;
+        instance.deactivate(voice.into_processor());
+        instance.activate(tag, sample_rate)
     }
 }
 
