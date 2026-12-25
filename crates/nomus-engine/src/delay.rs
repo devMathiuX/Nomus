@@ -111,6 +111,30 @@ impl Ahead {
         l[at] += value.0;
         r[at] += value.1;
     }
+
+    /// Adds a whole block (`from` times `gain`) that belongs `delay` frames later.
+    pub fn add_block(
+        &mut self,
+        bus: &mut [Vec<f32>; 2],
+        delay: usize,
+        from: [&[f32]; 2],
+        gain: (f32, f32),
+    ) {
+        let [left, right] = from;
+        if delay == 0 {
+            let [l, r] = bus;
+            for (o, i) in l.iter_mut().zip(left) {
+                *o += i * gain.0;
+            }
+            for (o, i) in r.iter_mut().zip(right) {
+                *o += i * gain.1;
+            }
+            return;
+        }
+        for (i, (l, r)) in left.iter().zip(right).enumerate() {
+            self.add(bus, left.len(), i, delay, (l * gain.0, r * gain.1));
+        }
+    }
 }
 
 /// The last [`MAX_LATENCY`] frames of a track after its effects, for sidechain keys that

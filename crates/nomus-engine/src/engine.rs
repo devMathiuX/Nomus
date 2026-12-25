@@ -1303,6 +1303,8 @@ impl Engine {
     fn schedule_block(&mut self, frames: usize, steps_per_sample: f64) {
         self.triggers.clear();
         let per_beat = u64::from(self.plan.steps_per_beat.max(1));
+        // Clips are only marked between blocks.
+        let mut catch_up = self.catch_up.contains(&true);
         for i in 0..frames {
             if !self.playing {
                 break;
@@ -1330,7 +1332,7 @@ impl Engine {
                 self.count_in = (at < len).then_some((len, at));
                 continue;
             }
-            if self.catch_up.contains(&true) {
+            if std::mem::take(&mut catch_up) {
                 self.catch_up_clips(frame);
             }
             while self.playing && self.position >= self.next_trigger {
@@ -1447,7 +1449,12 @@ impl Engine {
                 heard[t] = true;
                 let delay = align.input[t].saturating_sub(late);
                 let v = (vl * ch.gain_l, vr * ch.gain_r);
-                ahead[t].add(&mut bus[t], frames, i, delay, v);
+                if delay == 0 {
+                    bus[t][0][i] += v.0;
+                    bus[t][1][i] += v.1;
+                } else {
+                    ahead[t].add(&mut bus[t], frames, i, delay, v);
+                }
             }
         }
         // Inserts in order: sends and sidechain keys only reach forward, so every bus a
@@ -1473,8 +1480,8 @@ impl Engine {
                 let (ol, or) = (il[i] * gl, ir[i] * gr);
                 peaks[t][0] = peaks[t][0].max(ol.abs());
                 peaks[t][1] = peaks[t][1].max(or.abs());
-                ahead[0].add(&mut lower[0], frames, i, delay, (ol, or));
             }
+            ahead[0].add_block(&mut lower[0], delay, [il, ir], (gl, gr));
             for (to, level) in track.sends.iter().flatten() {
                 let to = usize::from(*to);
                 let Some(bus) = to.checked_sub(t + 1).and_then(|j| higher.get_mut(j)) else {
@@ -1486,9 +1493,7 @@ impl Engine {
                 }
                 heard[to] = true;
                 let delay = align.input[to].saturating_sub(late);
-                for i in 0..frames {
-                    ahead[to].add(bus, frames, i, delay, (il[i] * gl, ir[i] * gr));
-                }
+                ahead[to].add_block(bus, delay, [il, ir], (gl, gr));
             }
         }
         let [ml, mr] = &mut bus[0];
